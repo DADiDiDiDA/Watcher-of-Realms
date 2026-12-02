@@ -3,13 +3,17 @@
         "$__mpe_code": {
             "prefix": "",
             "coordinateMode": "absolute-v1",
+            "lastSyncTime": 1796177002914,
+            "isModifiedExternally": false,
+            "isDeleted": false,
+            "filePath": "D:\\Automate\\Git-Maawork\\Watcher-of-Realms\\assets\\resource\\pipeline\\在线奖励领取.json",
             "savedViewport": {
-                "x": -138,
-                "y": 282,
-                "zoom": 0.25
+                "x": -555,
+                "y": 400,
+                "zoom": 0.38
             },
             "filename": "在线奖励领取",
-            "version": "v2.1.0"
+            "version": "v2.1.1"
         }
     },
     "$__mpe_external_返回主界面开始_在线奖励领取": {
@@ -393,10 +397,10 @@
             "type": "TemplateMatch",
             "param": {
                 "roi": [
-                    630,
-                    151,
-                    157,
-                    108
+                    359,
+                    87,
+                    202,
+                    92
                 ],
                 "template": [
                     "待领取图标.png"

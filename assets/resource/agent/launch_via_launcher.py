@@ -1,14 +1,18 @@
 # launch_via_launcher.py
+# 通过沐瞳启动器启动《潮汐守望者》。
+# 关键改进：真正“等待更新完成”——点一次“更新”后持续轮询，直到“开始”重新出现再自动点击，
+#           而不是固定等 10 秒。同时加强了启动器的拉起与前台保障。
 import os
 import sys
 import time
 import shutil
 import zipfile
 import datetime
+import ctypes
+
 import psutil
 
 # ---------- DPI 修复（必须在 import pyautogui 之前） ----------
-import ctypes
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # 2 = PER_MONITOR_DPI_AWARE
     print("✅ 已设置 DPI awareness = 2")
@@ -28,6 +32,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER_LNK = os.path.join(SCRIPT_DIR, "moontonlauncher.lnk")
 BUTTON_IMAGE = os.path.join(SCRIPT_DIR, "start_button.png")
 UPDATE_BUTTON_IMAGE = os.path.join(SCRIPT_DIR, "update_button.png")
+CONFIRM_BUTTON_IMAGE = os.path.join(SCRIPT_DIR, "confirm_button.png")
 
 CONFIDENCE = 0.8
 WINDOW_TITLE_KEYWORD = "Watcher Of Realms"
@@ -40,12 +45,22 @@ CACHE_DIR = r"D:\Automate\Cache"
 # 日志文件（脚本自己的调试日志）
 DEBUG_LOG = os.path.join(SCRIPT_DIR, "pretask_debug.log")
 
+# ---------- 时间参数（按需调整） ----------
+LAUNCHER_WAIT_TIMEOUT = 90       # 拉起后等待启动器窗口出现的最长时间
+READY_TIMEOUT = 45 * 60          # 等待“开始”可点（含更新下载 + 安装）的最长总时长
+GAME_WAIT_TIMEOUT = 180          # 点击“开始”后等待游戏进程出现
+POLL_INTERVAL = 3                # 主循环轮询间隔
+UPDATE_RECLICK_COOLDOWN = 45     # 点击“更新”后的冷却，避免反复刷点
+CONFIRM_RECLICK_COOLDOWN = 6     # 点击“确定”后的冷却，避免重复点击
+PROGRESS_LOG_INTERVAL = 20       # 进度日志打印间隔
+
+
 # ---------- 失败时截图 + 打包 ----------
 def dump_failure(reason=""):
     """
     运行失败时：
       1. 截一张当前屏幕图
-      2. 把截图、脚本日志、调试日志一起打包成 zip
+      2. 把截图、日志、调试日志一起打包成 zip
       3. 输出到 CACHE_DIR
     如果 CACHE_DIR 不存在，直接跳过，不报错。
     """
@@ -107,7 +122,8 @@ def dump_failure(reason=""):
     except Exception as e:
         print(f"⚠️ 打包失败: {e}")
 
-# ---------- 结束指定名称的进程（使用项目已依赖的 psutil，不调用系统 taskkill） ----------
+
+# ---------- 结束指定名称的进程（使用项目已依赖的 psutil） ----------
 def kill_process_by_name(name):
     """结束所有名为 name 的进程，返回是否至少结束了一个。"""
     killed = False
@@ -120,7 +136,17 @@ def kill_process_by_name(name):
             continue
     return killed
 
-# ---------- 关闭已有游戏进程 ----------
+
+def process_running(name):
+    for proc in psutil.process_iter(["name"]):
+        try:
+            if proc.info["name"] and proc.info["name"].lower() == name.lower():
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return False
+
+
 def close_game_process():
     try:
         if kill_process_by_name(GAME_PROCESS_NAME):
@@ -133,7 +159,7 @@ def close_game_process():
         print(f"❌ 关闭进程异常: {e}")
         return False
 
-# ---------- 关闭已在运行的启动器进程 ----------
+
 def close_launcher_process():
     try:
         if kill_process_by_name(LAUNCHER_PROCESS_NAME):
@@ -145,216 +171,248 @@ def close_launcher_process():
         print(f"❌ 关闭启动器进程异常: {e}")
         return False
 
-# ---------- 等待启动器窗口 ----------
-def wait_for_launcher_window(timeout=60):
-    print(f"⏳ 等待启动器窗口加载（超时 {timeout} 秒）...")
-    start_time = time.time()
-    last_progress = 0
 
-    while time.time() - start_time < timeout:
+# ---------- 按钮模板匹配（优先 OpenCV，失败回退 pyautogui） ----------
+class ButtonMatcher:
+    def __init__(self, image_path, confidence=CONFIDENCE):
+        self.image_path = image_path
+        self.confidence = confidence
+        self.cv2 = None
+        self.np = None
+        self.template = None
+        self.th = self.tw = 0
+        self._load()
+
+    def _load(self):
+        if not os.path.isfile(self.image_path):
+            print(f"ℹ️ 按钮模板不存在: {self.image_path}")
+            return
         try:
-            windows = gw.getWindowsWithTitle(WINDOW_TITLE_KEYWORD)
-            if windows:
-                win = windows[0]
-                if win.isMinimized:
-                    win.restore()
-                win.activate()
-                time.sleep(1)
-                print(f"✅ 已激活窗口: {win.title}")
-                return True
+            import cv2 as _cv2
+            import numpy as _np
+            self.cv2, self.np = _cv2, _np
+            self.template = _cv2.imread(self.image_path)
+            if self.template is not None:
+                self.th, self.tw = self.template.shape[:2]
+                print(f"🖼️ 已加载模板 {os.path.basename(self.image_path)}: {self.tw}x{self.th}")
         except Exception as e:
-            print(f"⚠️ 检查窗口时出错: {e}")
+            print(f"ℹ️ 未启用 OpenCV（{e}），回退 pyautogui.locate")
+            self.template = None
 
-        elapsed = int(time.time() - start_time)
-        if elapsed - last_progress >= 5:
-            print(f"⏳ 等待启动器... {elapsed}秒")
-            last_progress = elapsed
-        time.sleep(1)
-
-    print(f"⚠️ 等待启动器窗口超时（{timeout} 秒）")
-    return False
-
-# ---------- 强制激活启动器窗口 ----------
-def activate_launcher_window():
-    """在截图前把启动器窗口拉到最前，确保找图能看到它。"""
-    try:
-        windows = gw.getWindowsWithTitle(WINDOW_TITLE_KEYWORD)
-        if not windows:
-            print(f"⚠️ 未找到标题含 '{WINDOW_TITLE_KEYWORD}' 的窗口")
-            return False
-
-        win = windows[0]
-        if win.isMinimized:
-            win.restore()
-            time.sleep(0.3)
-
-        for _ in range(3):
+    def match(self, screen_img):
+        """在给定截图上查找按钮，返回 (found, (cx, cy) 或 None, score)。"""
+        # OpenCV 路径
+        if self.template is not None:
             try:
-                win.activate()
-            except Exception:
-                pass
-            time.sleep(0.3)
-
-        print(f"✅ 已强制激活窗口: {win.title} "
-              f"(rect: {win.left},{win.top} - {win.right},{win.bottom})")
-        time.sleep(0.5)
-        return True
-    except Exception as e:
-        print(f"⚠️ 激活窗口失败: {e}")
-        return False
-
-# ---------- 点击升级按钮 ----------
-def find_and_click_update_button(click_interval=2, max_wait=300):
-    """
-    循环检测升级按钮：
-      - 优先用 OpenCV 模板匹配（会打印分数，便于调阈值）
-      - 如果 cv2 不可用，回退到 pyautogui.locate
-      - 找到就点，点完等 click_interval 秒，直到按钮消失
-    """
-    activate_launcher_window()
-
-    if not os.path.isfile(UPDATE_BUTTON_IMAGE):
-        print(f"ℹ️ 未找到升级按钮图片，跳过升级检测: {UPDATE_BUTTON_IMAGE}")
-        return False
-
-    # 尝试加载模板
-    template = None
-    th = tw = 0
-    cv2 = None
-    np = None
-    try:
-        import cv2 as _cv2
-        import numpy as _np
-        cv2 = _cv2
-        np = _np
-        template = cv2.imread(UPDATE_BUTTON_IMAGE)
-        if template is not None:
-            th, tw = template.shape[:2]
-            print(f"🖼️ 模板尺寸: {tw} x {th}, 当前阈值: {CONFIDENCE}")
-        else:
-            print(f"⚠️ cv2 无法读取模板，回退到 pyautogui.locate")
-    except Exception as e:
-        print(f"ℹ️ 未启用 OpenCV 匹配（{e}），回退到 pyautogui.locate")
-
-    print(f"🖥️ pyautogui.size() = {pyautogui.size()}")
-
-    clicked_any = False
-    start_time = time.time()
-
-    while time.time() - start_time < max_wait:
-        match_top_left = None  # (x, y)
-
-        # ---------- 优先用 OpenCV ----------
-        if template is not None:
-            try:
-                screen = pyautogui.screenshot()
-                screen_np = cv2.cvtColor(np.array(screen), cv2.COLOR_RGB2BGR)
-                result = cv2.matchTemplate(
-                    screen_np, template, cv2.TM_CCOEFF_NORMED
-                )
-                _, max_val, _, max_loc = cv2.minMaxLoc(result)
-                print(f"📊 最高匹配分数: {max_val:.4f}  (阈值 {CONFIDENCE})  位置: {max_loc}")
-
-                if max_val >= CONFIDENCE:
-                    match_top_left = max_loc
+                screen_np = self.cv2.cvtColor(self.np.array(screen_img), self.cv2.COLOR_RGB2BGR)
+                res = self.cv2.matchTemplate(screen_np, self.template, self.cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, max_loc = self.cv2.minMaxLoc(res)
+                if max_val >= self.confidence:
+                    cx = max_loc[0] + self.tw // 2
+                    cy = max_loc[1] + self.th // 2
+                    return True, (int(cx), int(cy)), float(max_val)
+                return False, None, float(max_val)
             except Exception as e:
                 print(f"⚠️ OpenCV 匹配出错，本次回退 pyautogui: {e}")
-                match_top_left = None
+        # pyautogui 回退
+        try:
+            box = pyautogui.locate(self.image_path, screen_img, confidence=self.confidence)
+            if box:
+                c = pyautogui.center(box)
+                return True, (int(c.x), int(c.y)), 0.0
+        except Exception:
+            pass
+        return False, None, 0.0
 
-        # ---------- 回退方案 ----------
-        if match_top_left is None and template is None:
-            try:
-                box = pyautogui.locate(UPDATE_BUTTON_IMAGE, confidence=CONFIDENCE)
-                if box:
-                    match_top_left = (box.left, box.top)
-                    tw, th = box.width, box.height
-                    print(f"🎯 locate 匹配区域: {box}")
-            except Exception as e:
-                print(f"⚠️ locate 识别失败: {e}")
 
-        # ---------- 处理匹配结果 ----------
-        if match_top_left is not None:
-            x, y = match_top_left
-            cx, cy = x + tw // 2, y + th // 2
-
-            try:
-                print(f"🎯 点击中心点: ({cx}, {cy})")
-                pyautogui.click(cx, cy)
-                clicked_any = True
-                print(f"✅ 已点击，等待 {click_interval} 秒...")
-            except Exception as e:
-                print(f"⚠️ 点击失败: {e}")
-            time.sleep(click_interval)
-        else:
-            if clicked_any:
-                print("✅ 升级按钮已消失，升级流程已启动")
-            else:
-                print("ℹ️ 未检测到升级按钮，无需升级")
-            return clicked_any
-
-    print(f"⚠️ 升级按钮检测超时（{max_wait} 秒），停止点击")
-    return clicked_any
-
-# ---------- 点击开始按钮 ----------
-def find_and_click_button():
-    activate_launcher_window()
-
+# ---------- 窗口：查找 / 前台 / 拉起 ----------
+def get_launcher_windows():
     try:
-        button_pos = pyautogui.locateCenterOnScreen(
-            BUTTON_IMAGE,
-            confidence=CONFIDENCE
-        )
-        if button_pos:
-            pyautogui.click(button_pos)
-            print(f"✅ 点击成功，位置: {button_pos}")
-            return True
-        else:
-            print("⚠️ 未找到按钮")
-            return False
+        return gw.getWindowsWithTitle(WINDOW_TITLE_KEYWORD)
     except Exception as e:
-        print(f"❌ 识别失败: {e}")
+        print(f"⚠️ 获取窗口出错: {e}")
+        return []
+
+
+def force_foreground(win):
+    """把窗口恢复并尽量置于前台（pygetwindow + user32 双保险）。"""
+    try:
+        if win.isMinimized:
+            win.restore()
+    except Exception:
+        pass
+    try:
+        win.activate()
+    except Exception:
+        pass
+    try:
+        u = ctypes.windll.user32
+        hwnd = getattr(win, "_hWnd", None) or getattr(win, "hwnd", None)
+        if hwnd:
+            u.ShowWindow(hwnd, 9)       # SW_RESTORE
+            u.SetForegroundWindow(hwnd)
+            u.BringWindowToTop(hwnd)
+    except Exception:
+        pass
+
+
+def wait_for_launcher_window(timeout=LAUNCHER_WAIT_TIMEOUT):
+    print(f"⏳ 等待启动器窗口（标题含 '{WINDOW_TITLE_KEYWORD}'，超时 {timeout}s）...")
+    start = time.time()
+    last_progress = 0
+    while time.time() - start < timeout:
+        wins = get_launcher_windows()
+        if wins:
+            force_foreground(wins[0])
+            time.sleep(1)
+            print(f"✅ 已激活启动器窗口: {wins[0].title}")
+            return True
+        elapsed = int(time.time() - start)
+        if elapsed - last_progress >= 5:
+            print(f"⏳ 等待启动器... {elapsed}s")
+            last_progress = elapsed
+        time.sleep(1)
+    print(f"⚠️ 等待启动器窗口超时（{timeout}s）")
+    return False
+
+
+def ensure_launcher_present(allow_relaunch=True):
+    """确保启动器窗口存在并置于前台；窗口/进程缺失时按需重新拉起。返回 bool。"""
+    wins = get_launcher_windows()
+    if wins:
+        force_foreground(wins[0])
+        return True
+
+    # 没有窗口：先看进程在不在
+    if process_running(LAUNCHER_PROCESS_NAME):
+        time.sleep(2)
+        wins = get_launcher_windows()
+        if wins:
+            force_foreground(wins[0])
+            return True
+        return False  # 进程在但窗口还没出来（更新/加载中）
+
+    # 进程也不在：允许的话重新拉起
+    if allow_relaunch:
+        print("🔁 启动器进程不存在，重新拉起...")
+        try:
+            os.startfile(LAUNCHER_LNK)
+        except Exception as e:
+            print(f"⚠️ 重新拉起启动器失败: {e}")
+            return False
+        return wait_for_launcher_window(LAUNCHER_WAIT_TIMEOUT)
+    return False
+
+
+# ---------- 核心状态机：等待“开始”可点，期间处理“更新” ----------
+def wait_ready_and_launch():
+    """
+    轮询启动器界面，直到可以点击“开始”：
+      - 找到“开始” -> 点击并返回 True
+      - 找到“更新” -> 点击一次（带冷却），随后继续等待“开始”出现（即等待更新完成）
+      - 两者都没有 -> 视为更新中/加载中，继续等待
+    返回 True 表示已成功点击“开始”。
+    """
+    start_matcher = ButtonMatcher(BUTTON_IMAGE)
+    update_matcher = ButtonMatcher(UPDATE_BUTTON_IMAGE)
+    confirm_matcher = ButtonMatcher(CONFIRM_BUTTON_IMAGE)
+
+    if start_matcher.template is None and not os.path.isfile(BUTTON_IMAGE):
+        print(f"❌ 开始按钮模板缺失，无法继续: {BUTTON_IMAGE}")
         return False
 
+    t0 = time.time()
+    deadline = t0 + READY_TIMEOUT
+    last_update_click = 0.0
+    last_confirm_click = 0.0
+    update_clicked = False
+    last_progress = 0.0
+
+    while time.time() < deadline:
+        # 保证启动器窗口可见并置于前台
+        if not ensure_launcher_present():
+            time.sleep(POLL_INTERVAL)
+            continue
+
+        time.sleep(0.3)
+        try:
+            screen = pyautogui.screenshot()
+        except Exception as e:
+            print(f"⚠️ 截图失败: {e}")
+            time.sleep(POLL_INTERVAL)
+            continue
+
+        s_found, s_pos, s_score = start_matcher.match(screen)
+        c_found, c_pos, c_score = confirm_matcher.match(screen)
+        u_found, u_pos, u_score = update_matcher.match(screen)
+
+        now = time.time()
+
+        # 1) 优先“开始”
+        if s_found:
+            print(f"🎯 找到“开始”按钮 {s_pos}（分数 {s_score:.3f}），点击！")
+            try:
+                pyautogui.click(s_pos[0], s_pos[1])
+                return True
+            except Exception as e:
+                print(f"⚠️ 点击“开始”失败: {e}")
+                time.sleep(POLL_INTERVAL)
+                continue
+
+        # 2) 更新确认弹窗（“发现新版本…是否立即更新?”）——点“确定”
+        if c_found:
+            if now - last_confirm_click >= CONFIRM_RECLICK_COOLDOWN:
+                print(f"✅ 检测到更新确认弹窗，点“确定” {c_pos}（分数 {c_score:.3f}）")
+                try:
+                    pyautogui.click(c_pos[0], c_pos[1])
+                    last_confirm_click = now
+                except Exception as e:
+                    print(f"⚠️ 点击“确定”失败: {e}")
+
+        # 3) 更新按钮（仅在没有确认弹窗时才点，避免点被弹窗遮住的“更新”）
+        elif u_found:
+            if now - last_update_click >= UPDATE_RECLICK_COOLDOWN:
+                print(f"🔄 检测到“更新”按钮 {u_pos}（分数 {u_score:.3f}），点击，等待更新完成...")
+                try:
+                    pyautogui.click(u_pos[0], u_pos[1])
+                    last_update_click = now
+                    update_clicked = True
+                except Exception as e:
+                    print(f"⚠️ 点击“更新”失败: {e}")
+
+        # 进度日志
+        elapsed = int(time.time() - t0)
+        if elapsed - last_progress >= PROGRESS_LOG_INTERVAL:
+            state = "更新/安装中（等待“开始”出现）" if update_clicked else "等待界面就绪"
+            print(f"⏳ {state}... 已等待 {elapsed}s / 上限 {READY_TIMEOUT}s")
+            last_progress = elapsed
+
+        time.sleep(POLL_INTERVAL)
+
+    print(f"⚠️ 等待“开始”按钮超时（{READY_TIMEOUT}s），更新可能未完成")
+    return False
+
+
 # ---------- 等待游戏进程 ----------
-def wait_for_game_process(timeout=120):
+def wait_for_game_process(timeout=GAME_WAIT_TIMEOUT):
     print(f"⏳ 等待游戏进程加载（超时 {timeout} 秒）...")
     print(f"💡 检测进程: {GAME_PROCESS_NAME}")
-    start_time = time.time()
+    start = time.time()
     last_progress = 0
-    process_found = False
-
-    while time.time() - start_time < timeout:
-        try:
-            game_running = False
-            for proc in psutil.process_iter(['name']):
-                try:
-                    if proc.info['name'] == GAME_PROCESS_NAME:
-                        game_running = True
-                        process_found = True
-                        break
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    continue
-
-            if game_running:
-                print(f"✅ 游戏进程已启动: {GAME_PROCESS_NAME}")
-                print("⏳ 等待窗口完全加载...")
-                time.sleep(5)
-                return True
-
-            elapsed = int(time.time() - start_time)
-            if elapsed - last_progress >= 10:
-                print(f"⏳ 已等待 {elapsed} 秒...")
-                last_progress = elapsed
-            time.sleep(2)
-        except Exception as e:
-            print(f"⚠️ 检查进程时出错: {e}")
-            time.sleep(2)
-
-    if process_found:
-        print("⚠️ 游戏进程曾经启动但可能已退出")
-    else:
-        print(f"⚠️ 等待游戏进程超时（{timeout} 秒）")
+    while time.time() - start < timeout:
+        if process_running(GAME_PROCESS_NAME):
+            print(f"✅ 游戏进程已启动: {GAME_PROCESS_NAME}")
+            print("⏳ 等待窗口完全加载...")
+            time.sleep(5)
+            return True
+        elapsed = int(time.time() - start)
+        if elapsed - last_progress >= 10:
+            print(f"⏳ 已等待 {elapsed} 秒...")
+            last_progress = elapsed
+        time.sleep(2)
+    print(f"⚠️ 等待游戏进程超时（{timeout} 秒）")
     return False
+
 
 # ---------- 主流程 ----------
 def main():
@@ -375,48 +433,44 @@ def main():
     # 2. 启动沐瞳启动器
     print("🚀 启动沐瞳启动器...")
     print(f"📂 路径: {LAUNCHER_LNK}")
-    os.startfile(LAUNCHER_LNK)
+    try:
+        os.startfile(LAUNCHER_LNK)
+    except Exception as e:
+        print(f"❌ 启动启动器失败: {e}")
+        dump_failure(f"os.startfile 启动启动器失败: {e}")
+        return 1
 
     # 3. 等待启动器窗口
-    print("⏳ 等待启动器加载...")
-    if not wait_for_launcher_window(timeout=60):
-        print("⚠️ 启动器窗口未出现，将尝试直接识别按钮...")
-        time.sleep(3)
-    else:
-        time.sleep(1)
+    if not wait_for_launcher_window(LAUNCHER_WAIT_TIMEOUT):
+        print("⚠️ 启动器窗口未按时出现，仍尝试继续...")
+    time.sleep(2)
 
-    # 3.5 检测到界面后等待 5 秒，让启动器 UI 稳定
-    print("⏳ 界面已就绪，等待 5 秒让 UI 稳定...")
-    time.sleep(5)
-
-    # 3.6 检测并循环点击升级按钮，直到按钮消失
-    print("🔍 检测升级按钮...")
-    if find_and_click_update_button(click_interval=2, max_wait=300):
-        print("⏳ 升级已触发，等待 10 秒让升级流程稳定...")
-        time.sleep(10)
-    else:
-        print("ℹ️ 无需升级，继续启动流程")
-
-    # 4. 点击开始按钮
-    for attempt in range(1, 6):
-        print(f"🎯 第 {attempt} 次尝试点击开始按钮...")
-        if find_and_click_button():
-            print("🎮 游戏启动指令已发出！")
-            break
-        time.sleep(2)
-    else:
-        print("❌ 多次尝试后仍未点击成功")
-        dump_failure("点击开始按钮失败（5 次尝试均未找到按钮）")
+    # 4. 等待界面就绪 / 处理更新 / 点击开始
+    print("🔍 等待界面就绪 / 处理更新...")
+    if not wait_ready_and_launch():
+        dump_failure("等待“开始”按钮失败（可能更新未完成或界面异常）")
         return 1
+    print("🎮 游戏启动指令已发出！")
 
-    # 5. 等待游戏进程加载
-    if not wait_for_game_process(timeout=120):
-        print("❌ 游戏进程未检测到，预处理失败")
-        dump_failure("等待游戏进程超时（120 秒内未检测到 Watcher of Realms.exe）")
-        return 1
+    # 5. 等待游戏进程加载（失败则补点一次“开始”再等）
+    if not wait_for_game_process(GAME_WAIT_TIMEOUT):
+        print("🔁 未检测到游戏进程，尝试再点一次“开始”...")
+        ensure_launcher_present()
+        try:
+            m = ButtonMatcher(BUTTON_IMAGE)
+            ok, pos, _ = m.match(pyautogui.screenshot())
+            if ok:
+                pyautogui.click(pos[0], pos[1])
+                print(f"🖱️ 已补点击“开始”: {pos}")
+        except Exception as e:
+            print(f"⚠️ 补点击失败: {e}")
+        if not wait_for_game_process(GAME_WAIT_TIMEOUT):
+            dump_failure("等待游戏进程超时（点击开始后未检测到游戏进程）")
+            return 1
 
     print("✅ 游戏已完全加载，预处理完成")
     return 0
+
 
 # ---------- 入口 ----------
 if __name__ == "__main__":
