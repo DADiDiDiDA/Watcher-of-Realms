@@ -1,0 +1,87 @@
+@echo off
+rem ============================================================
+rem  pretask wrapper for "Watcher Of Realms"
+rem
+rem  Why this layer exists:
+rem   1) MFAAvalonia starts the pretask with UseShellExecute=false and
+rem      CreateNoWindow=true and does NOT redirect output, so every print()
+rem      in the Python script is lost and the only trace is "exited with
+rem      code N". This wrapper redirects stdout+stderr into pretask_run.log
+rem      and records the exit code.
+rem   2) The old command was: python xxx.py || py xxx.py -- it used whatever
+rem      "python" came first on PATH. On this machine PATH may point at a
+rem      Python without psutil/pyautogui, so the first command always fails
+rem      and only the "|| py" fallback runs. Here we only accept an
+rem      interpreter that can really import the dependencies.
+rem   3) The working directory is fixed here (%~dp0), independent of the cwd
+rem      the caller passes in.
+rem
+rem  NOTE: keep this file ASCII-only. cmd.exe parses batch files using the
+rem  console code page, so UTF-8 Chinese comments corrupt the script.
+rem
+rem  Exit codes:
+rem     0   success
+rem     21  no usable Python found (missing psutil / pyautogui ...)
+rem     *   otherwise the Python exit code is passed through unchanged
+rem ============================================================
+setlocal EnableExtensions
+cd /d "%~dp0"
+
+set "LOG=%~dp0pretask_run.log"
+
+rem keep one rotated copy once the log grows past 2 MB
+for %%A in ("%LOG%") do (
+    if %%~zA GTR 2097152 move /y "%LOG%" "%LOG%.1" >nul 2>&1
+)
+
+>>"%LOG%" echo.
+>>"%LOG%" echo ===== %DATE% %TIME% BEGIN  cwd=%CD% =====
+>>"%LOG%" echo [%DATE% %TIME%] wrapper=%0
+
+rem ---------- pick an interpreter that really has the deps ----------
+set "PYEXE="
+for %%C in (python.exe py.exe) do (
+    if not defined PYEXE (
+        where %%C >nul 2>&1 && %%C -c "import psutil, pyautogui" >nul 2>&1 && set "PYEXE=%%C"
+    )
+)
+if not defined PYEXE (
+    for %%D in (
+        "%LOCALAPPDATA%\Programs\Python\Python315\python.exe"
+        "%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
+        "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+        "%ProgramFiles%\Python315\python.exe"
+        "%ProgramFiles%\Python314\python.exe"
+        "%ProgramFiles%\Python313\python.exe"
+    ) do (
+        if not defined PYEXE if exist %%D (
+            %%D -c "import psutil, pyautogui" >nul 2>&1 && set "PYEXE=%%~D"
+        )
+    )
+)
+
+if not defined PYEXE (
+    >>"%LOG%" echo [%DATE% %TIME%] ERROR no Python with psutil/pyautogui found
+    >>"%LOG%" echo ===== %DATE% %TIME% END rc=21 =====
+    exit /b 21
+)
+
+>>"%LOG%" echo [%DATE% %TIME%] interpreter=%PYEXE%
+
+rem self test: verify interpreter selection only, never touch the game
+if defined PRETASK_SELFTEST (
+    >>"%LOG%" echo [%DATE% %TIME%] SELFTEST ok, skip real run
+    >>"%LOG%" echo ===== %DATE% %TIME% END rc=0 =====
+    exit /b 0
+)
+
+rem -u / PYTHONIOENCODING: when stdout is a file Python buffers in blocks,
+rem so a killed process loses the tail of the log; force line buffering and
+rem a fixed encoding so the log stays readable.
+set "PYTHONUNBUFFERED=1"
+set "PYTHONIOENCODING=utf-8"
+"%PYEXE%" -u "%~dp0launch_via_launcher.py" >>"%LOG%" 2>&1
+set "RC=%ERRORLEVEL%"
+
+>>"%LOG%" echo ===== %DATE% %TIME% END rc=%RC% =====
+exit /b %RC%

@@ -11,6 +11,7 @@ import datetime
 import ctypes
 
 import psutil
+import atexit
 
 # ---------- DPI 修复（必须在 import pyautogui 之前） ----------
 try:
@@ -50,9 +51,28 @@ LAUNCHER_WAIT_TIMEOUT = 90       # 拉起后等待启动器窗口出现的最长
 READY_TIMEOUT = 45 * 60          # 等待“开始”可点（含更新下载 + 安装）的最长总时长
 GAME_WAIT_TIMEOUT = 180          # 点击“开始”后等待游戏进程出现
 POLL_INTERVAL = 3                # 主循环轮询间隔
-UPDATE_RECLICK_COOLDOWN = 45     # 点击“更新”后的冷却，避免反复刷点
+UPDATE_RECLICK_COOLDOWN = 300    # 点击“更新”后的冷却：下载中界面可能仍显示“更新”，
+                                 # 短冷却会反复打断下载，反而永远等不到“开始”
 CONFIRM_RECLICK_COOLDOWN = 6     # 点击“确定”后的冷却，避免重复点击
 PROGRESS_LOG_INTERVAL = 20       # 进度日志打印间隔
+
+# 总时间预算：MFA 那边 pretask 没有超时，脚本一旦卡住连接任务就永远等不到。
+# 这里给整次运行一个硬上限，到点主动失败并打包现场（正常成功只需约 20 秒，
+# 大版本更新的下载期也算在预算内；预算比连接任务的多次重试窗口短，
+# 留给 MFA 自己重试的机会比挂死 30 分钟更有价值）。
+TOTAL_BUDGET = 12 * 60
+
+# 进程启动时间（monotonic，不受系统对时影响），用于总预算判断
+T_START = time.monotonic()
+
+
+def budget_left():
+    """剩余总预算秒数（可能为 0）。"""
+    return max(0, int(TOTAL_BUDGET - (time.monotonic() - T_START)))
+
+
+def budget_exceeded():
+    return budget_left() <= 0
 
 
 # ---------- 失败时截图 + 打包 ----------
@@ -61,16 +81,18 @@ def dump_failure(reason=""):
     运行失败时：
       1. 截一张当前屏幕图
       2. 把截图、日志、调试日志一起打包成 zip
-      3. 输出到 CACHE_DIR
-    如果 CACHE_DIR 不存在，直接跳过，不报错。
+      3. 输出到 CACHE_DIR（缺失时回落到脚本目录）
+    如果 CACHE_DIR 不存在，回落到脚本所在目录打包——
+    被外部结束的失败什么痕迹都不留，所以打包路径绝不能因为目录缺失而整体跳过。
     """
-    if not os.path.isdir(CACHE_DIR):
-        print(f"ℹ️ 缓存目录不存在，跳过打包: {CACHE_DIR}")
-        return
+    out_dir = CACHE_DIR
+    if not os.path.isdir(out_dir):
+        print(f"ℹ️ 缓存目录不存在，回落到脚本目录打包: {SCRIPT_DIR}")
+        out_dir = SCRIPT_DIR
 
     try:
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        work_dir = os.path.join(CACHE_DIR, f"pretask_fail_{timestamp}")
+        work_dir = os.path.join(out_dir, f"pretask_fail_{timestamp}")
         os.makedirs(work_dir, exist_ok=True)
 
         # 1. 截图
@@ -107,7 +129,7 @@ def dump_failure(reason=""):
                 pass
 
         # 4. 打包成 zip
-        zip_path = os.path.join(CACHE_DIR, f"pretask_fail_{timestamp}.zip")
+        zip_path = os.path.join(out_dir, f"pretask_fail_{timestamp}.zip")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for root, _, files in os.walk(work_dir):
                 for name in files:
@@ -322,8 +344,11 @@ def wait_ready_and_launch():
         return False
 
     t0 = time.time()
-    deadline = t0 + READY_TIMEOUT
+    # 双重上限：本阶段自己的 READY_TIMEOUT，以及整次运行的总预算。
+    # MFA 的 pretask 没有超时，这里不主动收敛的话卡住就是无限等。
+    deadline = min(t0 + READY_TIMEOUT, T_START + TOTAL_BUDGET)
     last_update_click = 0.0
+    last_update_pos = None       # 上一次点“更新”的坐标
     last_confirm_click = 0.0
     update_clicked = False
     last_progress = 0.0
@@ -370,12 +395,18 @@ def wait_ready_and_launch():
                     print(f"⚠️ 点击“确定”失败: {e}")
 
         # 3) 更新按钮（仅在没有确认弹窗时才点，避免点被弹窗遮住的“更新”）
+        #    冷却拉长到 5 分钟，且要求按钮位置与上次点击一致（±20px）——
+        #    下载进行中界面往往仍显示“更新”，反复点会把下载打断。
         elif u_found:
-            if now - last_update_click >= UPDATE_RECLICK_COOLDOWN:
+            same_spot = (last_update_pos is None
+                         or abs(u_pos[0] - last_update_pos[0]) <= 20
+                         and abs(u_pos[1] - last_update_pos[1]) <= 20)
+            if now - last_update_click >= UPDATE_RECLICK_COOLDOWN and same_spot:
                 print(f"🔄 检测到“更新”按钮 {u_pos}（分数 {u_score:.3f}），点击，等待更新完成...")
                 try:
                     pyautogui.click(u_pos[0], u_pos[1])
                     last_update_click = now
+                    last_update_pos = u_pos
                     update_clicked = True
                 except Exception as e:
                     print(f"⚠️ 点击“更新”失败: {e}")
@@ -389,12 +420,16 @@ def wait_ready_and_launch():
 
         time.sleep(POLL_INTERVAL)
 
-    print(f"⚠️ 等待“开始”按钮超时（{READY_TIMEOUT}s），更新可能未完成")
+    if budget_exceeded():
+        print(f"⛔ 总时间预算耗尽（{TOTAL_BUDGET}s），主动失败以便上层重试")
+    else:
+        print(f"⚠️ 等待“开始”按钮超时（{READY_TIMEOUT}s），更新可能未完成")
     return False
 
 
 # ---------- 等待游戏进程 ----------
 def wait_for_game_process(timeout=GAME_WAIT_TIMEOUT):
+    timeout = min(timeout, max(1, budget_left()))
     print(f"⏳ 等待游戏进程加载（超时 {timeout} 秒）...")
     print(f"💡 检测进程: {GAME_PROCESS_NAME}")
     start = time.time()
@@ -419,6 +454,10 @@ def main():
     print("=" * 50)
     print("🎯 启动器预处理 - 启动游戏并等待加载")
     print("=" * 50)
+
+    if budget_exceeded():
+        print("⛔ 进入 main 时总预算已耗尽（异常）")
+        return 2
 
     # 1. 关闭已有游戏进程
     print("🔍 检查并关闭游戏进程...")
@@ -473,17 +512,34 @@ def main():
 
 
 # ---------- 入口 ----------
+_EXIT_CODE = None
+
+
+def _log_exit(*_a):
+    """atexit 兜底：无论正常返回、异常还是上层强杀（SIGTERM 路径），
+    都在调试日志里留一行结束记录。TerminateProcess 强杀时不会执行——
+    那种情况由包装器的 END rc= 行兜底。"""
+    try:
+        with open(DEBUG_LOG, "a", encoding="utf-8") as f:
+            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            f.write(f"[{ts}] END code={_EXIT_CODE} elapsed={time.monotonic() - T_START:.0f}s\n")
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
+    atexit.register(_log_exit)
     try:
         code = main()
     except Exception:
         import traceback
         try:
-            with open(DEBUG_LOG, "w", encoding="utf-8") as f:
+            with open(DEBUG_LOG, "a", encoding="utf-8") as f:
                 f.write(traceback.format_exc())
         except Exception:
             pass
         dump_failure("脚本抛出未捕获异常")
         code = 2
 
+    _EXIT_CODE = code
     sys.exit(code)

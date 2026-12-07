@@ -28,7 +28,7 @@
     "exec": "C:\\Windows\\System32\\cmd.exe",
     "args": [
       "/c",
-      "python ..\\agent\\launch_via_launcher.py || py ..\\agent\\launch_via_launcher.py"
+      "..\\agent\\run_pretask.cmd"
     ],
     "controller": [
       "桌面端"
