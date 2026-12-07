@@ -30,6 +30,13 @@ import pygetwindow as gw
 # ---------- 路径与配置 ----------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# 运行时文件统一放 __pycache__（已被 .gitignore 忽略，不会进仓库）
+LOG_DIR = os.path.join(SCRIPT_DIR, "__pycache__")
+try:
+    os.makedirs(LOG_DIR, exist_ok=True)
+except Exception:
+    LOG_DIR = SCRIPT_DIR  # 目录建不出来（权限等）就退回脚本根目录，日志不能没有地方写
+
 LAUNCHER_LNK = os.path.join(SCRIPT_DIR, "moontonlauncher.lnk")
 BUTTON_IMAGE = os.path.join(SCRIPT_DIR, "start_button.png")
 UPDATE_BUTTON_IMAGE = os.path.join(SCRIPT_DIR, "update_button.png")
@@ -44,7 +51,7 @@ LAUNCHER_PROCESS_NAME = "moontonlauncher.exe"
 CACHE_DIR = r"D:\Automate\Cache"
 
 # 日志文件（脚本自己的调试日志）
-DEBUG_LOG = os.path.join(SCRIPT_DIR, "pretask_debug.log")
+DEBUG_LOG = os.path.join(LOG_DIR, "pretask_debug.log")
 
 # ---------- 时间参数（按需调整） ----------
 LAUNCHER_WAIT_TIMEOUT = 90       # 拉起后等待启动器窗口出现的最长时间

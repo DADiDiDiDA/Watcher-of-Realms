@@ -27,7 +27,10 @@ rem ============================================================
 setlocal EnableExtensions
 cd /d "%~dp0"
 
-set "LOG=%~dp0pretask_run.log"
+rem logs live inside __pycache__ : it is gitignored, so runtime files never
+rem pollute the repo or the agent directory listing
+if not exist "%~dp0__pycache__\" mkdir "%~dp0__pycache__" >nul 2>&1
+set "LOG=%~dp0__pycache__\pretask_run.log"
 
 rem keep one rotated copy once the log grows past 2 MB
 for %%A in ("%LOG%") do (
