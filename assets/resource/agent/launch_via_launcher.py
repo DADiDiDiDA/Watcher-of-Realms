@@ -1,8 +1,13 @@
 # launch_via_launcher.py
 # 通过沐瞳启动器启动《潮汐守望者》。
+# 退出码: 0=成功  1=预处理失败  2=未捕获异常  3=启动器快捷方式无效
+#         21=缺少依赖（与 run_pretask.cmd 的约定一致）
+# 跨设备使用: 本目录的 moontonlauncher.lnk 必须指向【本机】的沐瞳启动器，
+# 换设备后请自行创建快捷方式替换；按钮模板按 125% 缩放 + 简体中文界面截取。
 # 关键改进：真正“等待更新完成”——点一次“更新”后持续轮询，直到“开始”重新出现再自动点击，
 #           而不是固定等 10 秒。同时加强了启动器的拉起与前台保障。
 import os
+import re
 import sys
 import time
 import shutil
@@ -10,7 +15,11 @@ import zipfile
 import datetime
 import ctypes
 
-import psutil
+try:
+    import psutil
+except ImportError:
+    print("❌ 缺少依赖 psutil，请先执行: pip install psutil")
+    raise SystemExit(21)
 import atexit
 
 # ---------- DPI 修复（必须在 import pyautogui 之前） ----------
@@ -24,8 +33,16 @@ except Exception as e:
     except Exception as e2:
         print(f"⚠️ 设置 DPI awareness 失败: {e} / {e2}")
 
-import pyautogui
-import pygetwindow as gw
+try:
+    import pyautogui
+except ImportError:
+    print("❌ 缺少依赖 pyautogui(+Pillow)，请先执行: pip install pyautogui")
+    raise SystemExit(21)
+try:
+    import pygetwindow as gw
+except ImportError:
+    print("❌ 缺少依赖 pygetwindow，请先执行: pip install pygetwindow")
+    raise SystemExit(21)
 
 # ---------- 路径与配置 ----------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +99,59 @@ def budget_exceeded():
     return budget_left() <= 0
 
 
+# ---------- 快捷方式校验（跨设备适配：用户自建指向本机启动器的 lnk） ----------
+def _lnk_targets(path):
+    """粗解 .lnk，返回其中出现的所有本地路径（不依赖 pywin32）。
+    快捷方式的目标路径是创建它的那台机器上的绝对路径，换设备必然失配，
+    所以必须先解析出来做存在性检查，而不是 startfile 后干等超时。"""
+    try:
+        raw = open(path, "rb").read()
+    except Exception:
+        return []
+    out = []
+    for txt in (raw.decode("latin-1"), raw.decode("utf-16-le", "ignore")):
+        for m in re.finditer(r"[A-Za-z]:\\[^\x00-\x1f<>|]{4,200}", txt):
+            cand = m.group().rstrip()
+            if cand not in out:
+                out.append(cand)
+    return out
+
+
+def check_launcher_shortcut():
+    """校验 moontonlauncher.lnk 是否适用于当前设备。
+    返回 (ok, 消息)；消息为空表示一切正常。
+    解析不出目标（特殊格式）时选择放行，交给后续超时兜底。"""
+    if not os.path.isfile(LAUNCHER_LNK):
+        return False, (
+            f"未找到启动器快捷方式: {LAUNCHER_LNK}\n"
+            "请右键你电脑上的沐瞳启动器 moontonlauncher.exe → 创建快捷方式，\n"
+            "把快捷方式移动/重命名到脚本目录并命名为 moontonlauncher.lnk")
+    targets = _lnk_targets(LAUNCHER_LNK)
+    if not targets:
+        return True, ""
+    existing = [t for t in targets if os.path.exists(t)]
+    if existing:
+        return True, ""
+    return False, (
+        "快捷方式指向的目标在本机不存在: " + "; ".join(targets) + "\n"
+        "该快捷方式可能是在别的电脑上创建的。请删除本目录下的 moontonlauncher.lnk，\n"
+        "重新为【你本机】的沐瞳启动器创建快捷方式，移动到脚本目录并命名为 moontonlauncher.lnk")
+
+
+def _display_info():
+    """当前显示环境（分辨率 + 系统缩放），写进日志与失败现场，
+    便于远程判断模板是否可能因缩放不同而失配。"""
+    try:
+        scale = ctypes.windll.shcore.GetScaleFactorForDevice(0)
+    except Exception:
+        scale = "?"
+    try:
+        size = pyautogui.size()
+        return f"screen={size.width}x{size.height} scale={scale}%"
+    except Exception:
+        return f"screen=? scale={scale}%"
+
+
 # ---------- 失败时截图 + 打包 ----------
 def dump_failure(reason=""):
     """
@@ -130,6 +200,14 @@ def dump_failure(reason=""):
             f.write(f"cwd: {os.getcwd()}\n")
             f.write(f"__file__: {os.path.abspath(__file__)}\n")
             f.write(f"LAUNCHER_LNK: {LAUNCHER_LNK}\n")
+            f.write(f"lnk 指向: {'; '.join(_lnk_targets(LAUNCHER_LNK)) or '(未解析出)'}\n")
+            try:
+                f.write(f"显示环境: {_display_info()}\n")
+            except Exception:
+                pass
+            f.write("模板存在: " + ", ".join(
+                f"{os.path.basename(t)}={os.path.isfile(t)}" for t in
+                (BUTTON_IMAGE, UPDATE_BUTTON_IMAGE, CONFIRM_BUTTON_IMAGE)) + "\n")
             try:
                 f.write(f"pyautogui.size(): {pyautogui.size()}\n")
             except Exception:
@@ -465,6 +543,14 @@ def main():
     if budget_exceeded():
         print("⛔ 进入 main 时总预算已耗尽（异常）")
         return 2
+
+    # 0. 显示环境记录 + 快捷方式校验（换设备最常见的两个失败点前置）
+    print(f"🖥️ 显示环境: {_display_info()}")
+    ok, msg = check_launcher_shortcut()
+    if not ok:
+        print(f"❌ {msg}")
+        dump_failure("启动器快捷方式无效:\n" + msg)
+        return 3
 
     # 1. 关闭已有游戏进程
     print("🔍 检查并关闭游戏进程...")
