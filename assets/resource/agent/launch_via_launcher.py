@@ -73,6 +73,8 @@ DEBUG_LOG = os.path.join(LOG_DIR, "pretask_debug.log")
 
 # ---------- 时间参数（按需调整） ----------
 LAUNCHER_WAIT_TIMEOUT = 90       # 拉起后等待启动器窗口出现的最长时间
+LAUNCHER_STUCK_TIMEOUT = 60      # 等待界面期间，启动器连续多久没正常出现就判"卡死"
+LAUNCHER_RELAUNCH_MAX = 3        # 一次运行里最多重拉启动器的次数，超过直接失败
 READY_TIMEOUT = 45 * 60          # 等待“开始”可点（含更新下载 + 安装）的最长总时长
 GAME_WAIT_TIMEOUT = 180          # 点击“开始”后等待游戏进程出现
 POLL_INTERVAL = 3                # 主循环轮询间隔
@@ -439,6 +441,19 @@ def ensure_launcher_present(allow_relaunch=True):
     return False
 
 
+def relaunch_launcher():
+    """关闭可能卡死的启动器进程后重新拉起，等窗口出现（等待时长受总预算约束）。"""
+    print("🔁 关闭启动器进程并重新拉起...")
+    close_launcher_process()
+    time.sleep(3)
+    try:
+        os.startfile(LAUNCHER_LNK)
+    except Exception as e:
+        print(f"❌ 重新拉起失败: {e}")
+        return False
+    return wait_for_launcher_window(min(LAUNCHER_WAIT_TIMEOUT, max(1, budget_left())))
+
+
 # ---------- 核心状态机：等待“开始”可点，期间处理“更新” ----------
 def wait_ready_and_launch():
     """
@@ -463,6 +478,8 @@ def wait_ready_and_launch():
     # 直接 min(T_START+TOTAL_BUDGET, t0+READY_TIMEOUT) 会永远选中
     # monotonic 那个（数值小得多），deadline 落在"过去"，循环一次都不跑。
     deadline = min(t0 + READY_TIMEOUT, time.time() + budget_left())
+    stuck_since = None      # 启动器开始"不正常"的时刻（None=当前正常）
+    relaunch_count = 0
     last_update_click = 0.0
     last_update_pos = None       # 上一次点“更新”的坐标
     last_confirm_click = 0.0
@@ -470,8 +487,23 @@ def wait_ready_and_launch():
     last_progress = 0.0
 
     while time.time() < deadline:
-        # 保证启动器窗口可见并置于前台
-        if not ensure_launcher_present():
+        # 保证启动器窗口可见并置于前台；持续不正常就判卡死，关闭重拉（有次数上限）
+        if ensure_launcher_present():
+            stuck_since = None
+        else:
+            if stuck_since is None:
+                stuck_since = time.time()
+            elif time.time() - stuck_since >= LAUNCHER_STUCK_TIMEOUT:
+                if relaunch_count >= LAUNCHER_RELAUNCH_MAX:
+                    print(f"⛔ 启动器重拉 {relaunch_count} 次仍未正常出现，放弃等待")
+                    return False
+                relaunch_count += 1
+                print(f"🔄 启动器已 {LAUNCHER_STUCK_TIMEOUT}s 未正常出现"
+                      f"（第 {relaunch_count}/{LAUNCHER_RELAUNCH_MAX} 次重拉）")
+                stuck_since = None
+                if not relaunch_launcher():
+                    stuck_since = time.time()   # 重拉也没起：重新计时，到点再试或放弃
+                continue
             time.sleep(POLL_INTERVAL)
             continue
 
@@ -606,9 +638,13 @@ def main():
         dump_failure(f"os.startfile 启动启动器失败: {e}")
         return 1
 
-    # 3. 等待启动器窗口
+    # 3. 等待启动器窗口；没按时出现就关闭重拉一次，再不行才终止
     if not wait_for_launcher_window(LAUNCHER_WAIT_TIMEOUT):
-        print("⚠️ 启动器窗口未按时出现，仍尝试继续...")
+        print("⚠️ 启动器窗口未按时出现，尝试关闭重拉...")
+        if not relaunch_launcher():
+            print("❌ 重新拉起后启动器仍未出现，终止")
+            dump_failure("启动器两次未能正常启动")
+            return 1
     time.sleep(2)
 
     # 4. 等待界面就绪 / 处理更新 / 点击开始
