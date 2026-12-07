@@ -65,7 +65,7 @@ WINDOW_TITLE_KEYWORD = "Watcher Of Realms"
 GAME_PROCESS_NAME = "Watcher of Realms.exe"
 LAUNCHER_PROCESS_NAME = "moontonlauncher.exe"
 
-# 失败时的输出目录（不存在就跳过打包）
+# 历史遗留：旧版本的失败打包曾写到这里，仅保留在清理扫描里用于清掉遗留 zip，不再新写入
 CACHE_DIR = r"D:\Automate\Cache"
 
 # 日志文件（脚本自己的调试日志）
@@ -165,6 +165,7 @@ def cleanup_old_logs(days=LOG_RETENTION_DAYS):
     按文件修改时间判断；正在写入的日志 mtime 是今天，不会被误删。"""
     cutoff = time.time() - days * 86400
     patterns = ("pretask_run.log*", "pretask_debug.log*", "pretask_fail_*.zip")
+    # CACHE_DIR 是旧版打包位置，扫描只为清理遗留，不再新写入
     seen = set()
     for d in {LOG_DIR, SCRIPT_DIR, CACHE_DIR}:
         if not os.path.isdir(d):
@@ -188,14 +189,11 @@ def dump_failure(reason=""):
     运行失败时：
       1. 截一张当前屏幕图
       2. 把截图、日志、调试日志一起打包成 zip
-      3. 输出到 CACHE_DIR（缺失时回落到脚本目录）
-    如果 CACHE_DIR 不存在，回落到脚本所在目录打包——
-    被外部结束的失败什么痕迹都不留，所以打包路径绝不能因为目录缺失而整体跳过。
+      3. 输出到 LOG_DIR（agent 的 __pycache__，全部运行痕迹集中在这里）
+    LOG_DIR 建不出来时已回落到脚本根目录（见 LOG_DIR 定义），
+    被外部结束的失败什么痕迹都不留，所以打包路径绝不能整体跳过。
     """
-    out_dir = CACHE_DIR
-    if not os.path.isdir(out_dir):
-        print(f"ℹ️ 缓存目录不存在，回落到脚本目录打包: {SCRIPT_DIR}")
-        out_dir = SCRIPT_DIR
+    out_dir = LOG_DIR
 
     try:
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
