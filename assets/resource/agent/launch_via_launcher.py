@@ -459,7 +459,10 @@ def wait_ready_and_launch():
     t0 = time.time()
     # 双重上限：本阶段自己的 READY_TIMEOUT，以及整次运行的总预算。
     # MFA 的 pretask 没有超时，这里不主动收敛的话卡住就是无限等。
-    deadline = min(t0 + READY_TIMEOUT, T_START + TOTAL_BUDGET)
+    # 注意两种时钟不能混：T_START 是 monotonic，t0 是 epoch，
+    # 直接 min(T_START+TOTAL_BUDGET, t0+READY_TIMEOUT) 会永远选中
+    # monotonic 那个（数值小得多），deadline 落在"过去"，循环一次都不跑。
+    deadline = min(t0 + READY_TIMEOUT, time.time() + budget_left())
     last_update_click = 0.0
     last_update_pos = None       # 上一次点“更新”的坐标
     last_confirm_click = 0.0
