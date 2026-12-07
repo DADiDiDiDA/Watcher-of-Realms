@@ -32,6 +32,10 @@ rem pollute the repo or the agent directory listing
 if not exist "%~dp0__pycache__\" mkdir "%~dp0__pycache__" >nul 2>&1
 set "LOG=%~dp0__pycache__\pretask_run.log"
 
+rem keep only the last 7 days of run logs (same retention as the python side);
+rem forfiles errors are expected when the dir is empty or has no matches
+forfiles /P "%~dp0__pycache__" /M "pretask_run.log*" /D -7 /C "cmd /c del @path" >nul 2>&1
+
 rem keep one rotated copy once the log grows past 2 MB
 for %%A in ("%LOG%") do (
     if %%~zA GTR 2097152 move /y "%LOG%" "%LOG%.1" >nul 2>&1

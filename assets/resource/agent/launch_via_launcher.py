@@ -7,6 +7,7 @@
 # 关键改进：真正“等待更新完成”——点一次“更新”后持续轮询，直到“开始”重新出现再自动点击，
 #           而不是固定等 10 秒。同时加强了启动器的拉起与前台保障。
 import os
+import glob
 import re
 import sys
 import time
@@ -86,6 +87,9 @@ PROGRESS_LOG_INTERVAL = 20       # 进度日志打印间隔
 # 留给 MFA 自己重试的机会比挂死 30 分钟更有价值）。
 TOTAL_BUDGET = 12 * 60
 
+# 日志与失败打包的保留天数，超过就清掉
+LOG_RETENTION_DAYS = 7
+
 # 进程启动时间（monotonic，不受系统对时影响），用于总预算判断
 T_START = time.monotonic()
 
@@ -150,6 +154,30 @@ def _display_info():
         return f"screen={size.width}x{size.height} scale={scale}%"
     except Exception:
         return f"screen=? scale={scale}%"
+
+
+def cleanup_old_logs(days=LOG_RETENTION_DAYS):
+    """只保留最近 N 天的运行痕迹：
+      - pretask_run.log* / pretask_debug.log*（包装层与脚本自己的日志）
+      - pretask_fail_*.zip（失败打包）
+    按文件修改时间判断；正在写入的日志 mtime 是今天，不会被误删。"""
+    cutoff = time.time() - days * 86400
+    patterns = ("pretask_run.log*", "pretask_debug.log*", "pretask_fail_*.zip")
+    seen = set()
+    for d in {LOG_DIR, SCRIPT_DIR, CACHE_DIR}:
+        if not os.path.isdir(d):
+            continue
+        for pat in patterns:
+            for f in glob.glob(os.path.join(d, pat)):
+                if f in seen:
+                    continue
+                seen.add(f)
+                try:
+                    if os.path.getmtime(f) < cutoff:
+                        os.remove(f)
+                        print(f"🧹 已清理过期日志: {f}")
+                except Exception as e:
+                    print(f"⚠️ 清理失败 {f}: {e}")
 
 
 # ---------- 失败时截图 + 打包 ----------
@@ -544,7 +572,10 @@ def main():
         print("⛔ 进入 main 时总预算已耗尽（异常）")
         return 2
 
-    # 0. 显示环境记录 + 快捷方式校验（换设备最常见的两个失败点前置）
+    # 0. 清理过期日志（只保留最近 LOG_RETENTION_DAYS 天）
+    cleanup_old_logs()
+
+    # 0.5 显示环境记录 + 快捷方式校验（换设备最常见的两个失败点前置）
     print(f"🖥️ 显示环境: {_display_info()}")
     ok, msg = check_launcher_shortcut()
     if not ok:
