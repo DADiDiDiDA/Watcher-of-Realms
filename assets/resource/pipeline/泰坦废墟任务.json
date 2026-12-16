@@ -3,14 +3,14 @@
         "$__mpe_code": {
             "prefix": "",
             "coordinateMode": "absolute-v1",
-            "lastSyncTime": 1796602436883,
+            "lastSyncTime": 1797209223196,
             "isModifiedExternally": false,
             "isDeleted": false,
             "filePath": "D:\\Automate\\Git-Maawork\\Watcher-of-Realms\\assets\\resource\\pipeline\\泰坦废墟任务.json",
             "savedViewport": {
-                "x": -2975,
-                "y": 222,
-                "zoom": 0.7
+                "x": -3053,
+                "y": 301,
+                "zoom": 0.68
             },
             "filename": "泰坦废墟任务",
             "version": "v2.1.1"
@@ -410,8 +410,8 @@
         "post_delay": 4000,
         "$__mpe_code": {
             "position": {
-                "x": 5037,
-                "y": 296
+                "x": 5136,
+                "y": 267
             }
         }
     },
@@ -436,7 +436,8 @@
         "post_delay": 6000,
         "next": [
             "泰坦战斗二次确认-泰坦废墟",
-            "[JumpBack]泰坦战斗确认挑战结果-第二次-泰坦废墟"
+            "[JumpBack]泰坦战斗确认挑战结果-第二次-泰坦废墟",
+            "[JumpBack]泰坦战斗继续挑战-泰坦废墟"
         ],
         "$__mpe_code": {
             "position": {
@@ -469,6 +470,31 @@
             "position": {
                 "x": 5433,
                 "y": 166
+            }
+        }
+    },
+    "泰坦战斗继续挑战-泰坦废墟": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    1045,
+                    626,
+                    163,
+                    62
+                ],
+                "expected": [
+                    "继续"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "$__mpe_code": {
+            "position": {
+                "x": 5256,
+                "y": -396
             }
         }
     },
@@ -692,31 +718,6 @@
             "position": {
                 "x": 3339,
                 "y": -19
-            }
-        }
-    },
-    "泰坦战斗继续挑战-泰坦废墟": {
-        "recognition": {
-            "type": "OCR",
-            "param": {
-                "roi": [
-                    1045,
-                    626,
-                    163,
-                    62
-                ],
-                "expected": [
-                    "继续"
-                ]
-            }
-        },
-        "action": {
-            "type": "Click"
-        },
-        "$__mpe_code": {
-            "position": {
-                "x": 5087,
-                "y": -305
             }
         }
     }
