@@ -5,7 +5,7 @@
   "contact": "",
   "license": "MIT",
   "welcome": "注意看任务介绍！！！！！！",
-  "version": "1.7.1",
+  "version": "1.8.2",
   "controller": [
     {
       "name": "桌面端",
