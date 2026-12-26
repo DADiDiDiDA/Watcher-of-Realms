@@ -1,0 +1,354 @@
+{
+    "$__mpe_config_一键完成": {
+        "$__mpe_code": {
+            "prefix": "",
+            "coordinateMode": "absolute-v1",
+            "lastSyncTime": 1798245518700,
+            "isModifiedExternally": false,
+            "isDeleted": false,
+            "filePath": "D:\\Automate\\Git-Maawork\\Watcher-of-Realms\\assets\\resource\\pipeline\\一键完成.json",
+            "savedViewport": {
+                "x": -1512,
+                "y": -172,
+                "zoom": 0.66
+            },
+            "filename": "一键完成",
+            "version": "v2.1.1"
+        }
+    },
+    "$__mpe_external_返回主界面开始_一键完成": {
+        "$__mpe_code": {
+            "position": {
+                "x": 3981,
+                "y": 270
+            }
+        }
+    },
+    "一键完成开始": {
+        "next": [
+            "尝试进入一键完成界面-一键完成"
+        ],
+        "$__mpe_code": {
+            "position": {
+                "x": 945,
+                "y": 271
+            }
+        }
+    },
+    "尝试进入一键完成界面-一键完成": {
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [
+                    90,
+                    282,
+                    937,
+                    320
+                ],
+                "template": [
+                    "一键完成图标.png"
+                ],
+                "green_mask": true
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "是否位于一键完成界面-一键完成",
+            "[JumpBack]尝试进入一键完成界面-一键完成_第二次"
+        ],
+        "$__mpe_code": {
+            "position": {
+                "x": 1361,
+                "y": 247
+            }
+        },
+        "post_delay": 2000
+    },
+    "尝试进入一键完成界面-一键完成_第二次": {
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [
+                    90,
+                    282,
+                    937,
+                    320
+                ],
+                "template": [
+                    "一键完成图标.png"
+                ],
+                "green_mask": true
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "$__mpe_code": {
+            "position": {
+                "x": 1762,
+                "y": 39
+            }
+        },
+        "post_delay": 2000,
+        "max_hit": 25
+    },
+    "尝试进入每周目标界面-一键完成": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    550,
+                    102,
+                    165,
+                    75
+                ],
+                "expected": [
+                    "每周目标"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "[JumpBack]尝试进入每周目标界面-一键完成_第二次",
+            "开始一键完成每周目标-一键完成",
+            "[JumpBack]扫荡确定-一键完成",
+            "[JumpBack]确认奖励-一键完成"
+        ],
+        "$__mpe_code": {
+            "position": {
+                "x": 2951,
+                "y": 231
+            }
+        },
+        "post_delay": 2000
+    },
+    "尝试进入每周目标界面-一键完成_第二次": {
+        "max_hit": 1,
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    550,
+                    102,
+                    165,
+                    75
+                ],
+                "expected": [
+                    "每周目标"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "repeat": 3,
+        "repeat_delay": 200,
+        "$__mpe_code": {
+            "position": {
+                "x": 3299,
+                "y": -90
+            }
+        },
+        "post_delay": 2000
+    },
+    "尝试进入每日目标界面-一键完成": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    283,
+                    109,
+                    146,
+                    54
+                ],
+                "expected": [
+                    "每日目标"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "[JumpBack]尝试进入每日目标界面-一键完成_第二次",
+            "开始一键完成每日目标-一键完成"
+        ],
+        "$__mpe_code": {
+            "position": {
+                "x": 2126,
+                "y": 338
+            }
+        },
+        "post_delay": 2000
+    },
+    "尝试进入每日目标界面-一键完成_第二次": {
+        "max_hit": 1,
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    283,
+                    109,
+                    146,
+                    54
+                ],
+                "expected": [
+                    "每日目标"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "repeat": 3,
+        "repeat_delay": 200,
+        "$__mpe_code": {
+            "position": {
+                "x": 2441,
+                "y": -3
+            }
+        },
+        "post_delay": 2000
+    },
+    "开始一键完成每周目标-一键完成": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    553,
+                    541,
+                    168,
+                    57
+                ],
+                "expected": [
+                    "键完成"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "返回主界面开始"
+        ],
+        "$__mpe_code": {
+            "position": {
+                "x": 3499,
+                "y": 228
+            }
+        },
+        "post_delay": 2000
+    },
+    "开始一键完成每日目标-一键完成": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    553,
+                    541,
+                    168,
+                    57
+                ],
+                "expected": [
+                    "键完成"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "尝试进入每周目标界面-一键完成",
+            "[JumpBack]扫荡确定-一键完成",
+            "[JumpBack]确认奖励-一键完成"
+        ],
+        "$__mpe_code": {
+            "position": {
+                "x": 2465,
+                "y": 326
+            }
+        },
+        "post_delay": 2000
+    },
+    "扫荡确定-一键完成": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    832,
+                    549,
+                    152,
+                    60
+                ],
+                "expected": [
+                    "确定"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "$__mpe_code": {
+            "position": {
+                "x": 3214,
+                "y": 744
+            }
+        },
+        "post_delay": 2000
+    },
+    "是否位于一键完成界面-一键完成": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    245,
+                    105,
+                    201,
+                    67
+                ],
+                "expected": [
+                    "每日目标"
+                ]
+            }
+        },
+        "next": [
+            "尝试进入每日目标界面-一键完成"
+        ],
+        "$__mpe_code": {
+            "position": {
+                "x": 1794,
+                "y": 338
+            }
+        }
+    },
+    "确认奖励-一键完成": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    567,
+                    657,
+                    138,
+                    52
+                ],
+                "expected": [
+                    "点击关闭"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "$__mpe_code": {
+            "position": {
+                "x": 3022,
+                "y": 1035
+            }
+        },
+        "post_delay": 2000
+    }
+}
