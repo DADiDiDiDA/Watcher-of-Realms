@@ -455,3 +455,5 @@ debug
 
 # 本机游戏启动器快捷方式（指向本机游戏安装位置，不入库）
 assets/resource/agent/moontonlauncher.lnk
+# MFAA 运行时界面布局文件（本机生成，不入库）
+**/mfa_layout.json
