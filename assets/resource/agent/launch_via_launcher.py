@@ -83,6 +83,13 @@ UPDATE_RECLICK_COOLDOWN = 300    # 点击“更新”后的冷却：下载中界
 CONFIRM_RECLICK_COOLDOWN = 6     # 点击“确定”后的冷却，避免重复点击
 PROGRESS_LOG_INTERVAL = 20       # 进度日志打印间隔
 
+# 点击“开始”后的生效确认：启动器不在最前面时，第一次点击可能只起到“激活窗口”
+# 的作用而不触发按钮；被别的窗口截走也是同样表现。所以点完要确认（游戏进程出现
+# 或“开始”按钮从画面消失），没生效就重新置顶再点，而不是干等 180 秒才补点。
+CLICK_VERIFY_ATTEMPTS = 3        # 单轮最多连点“开始”几次
+CLICK_VERIFY_TIMEOUT = 12        # 每次点击后观察多久判定是否生效
+CLICK_RETRY_INTERVAL = 4         # 判定未生效后，隔多久再点下一次
+
 # 总时间预算：MFA 那边 pretask 没有超时，脚本一旦卡住连接任务就永远等不到。
 # 这里给整次运行一个硬上限，到点主动失败并打包现场（正常成功只需约 20 秒，
 # 大版本更新的下载期也算在预算内；预算比连接任务的多次重试窗口短，
@@ -369,26 +376,220 @@ def get_launcher_windows():
         return []
 
 
-def force_foreground(win):
-    """把窗口恢复并尽量置于前台（pygetwindow + user32 双保险）。"""
+# ---------- Win32 窗口置顶 / 前台（ctypes 直接调 user32，不依赖 pywin32） ----------
+_user32 = ctypes.windll.user32
+_kernel32 = ctypes.windll.kernel32
+
+SW_SHOW = 5
+SW_RESTORE = 9
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x00000008
+VK_MENU = 0x12
+KEYEVENTF_KEYUP = 0x0002
+
+_HWND_TOPMOST = ctypes.c_void_p(-1)
+_HWND_NOTOPMOST = ctypes.c_void_p(-2)
+
+# 显式声明参数类型：64 位下句柄是 8 字节，不声明会被 ctypes 截断成 32 位导致调用失败
+_user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+_user32.SetWindowPos.restype = ctypes.c_bool
+_user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_user32.GetWindowLongW.restype = ctypes.c_long
+_user32.IsWindow.argtypes = [ctypes.c_void_p]
+_user32.IsWindow.restype = ctypes.c_bool
+_user32.IsIconic.argtypes = [ctypes.c_void_p]
+_user32.IsIconic.restype = ctypes.c_bool
+_user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_user32.ShowWindow.restype = ctypes.c_bool
+_user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+_user32.SetForegroundWindow.restype = ctypes.c_bool
+_user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+_user32.BringWindowToTop.restype = ctypes.c_bool
+_user32.GetForegroundWindow.restype = ctypes.c_void_p
+_user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_user32.GetWindowThreadProcessId.restype = ctypes.c_uint
+_user32.AttachThreadInput.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_bool]
+_user32.AttachThreadInput.restype = ctypes.c_bool
+_user32.SetActiveWindow.argtypes = [ctypes.c_void_p]
+_user32.SetActiveWindow.restype = ctypes.c_void_p
+_user32.SetFocus.argtypes = [ctypes.c_void_p]
+_user32.SetFocus.restype = ctypes.c_void_p
+_user32.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_uint, ctypes.c_void_p]
+_user32.SwitchToThisWindow.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+_user32.SwitchToThisWindow.restype = None
+_kernel32.GetCurrentThreadId.restype = ctypes.c_uint
+
+# 被本脚本置顶的启动器窗口句柄集合；点击“开始”后 / 脚本退出时据此取消置顶
+_PINNED_HWNDS = set()
+
+
+def _hwnd_of(win):
+    """从 pygetwindow 的窗口对象取 Win32 句柄（不同版本属性名不同）。"""
+    if not win:
+        return None
+    return getattr(win, "_hWnd", None) or getattr(win, "hwnd", None) or None
+
+
+def _is_window(hwnd):
+    try:
+        return bool(hwnd) and bool(_user32.IsWindow(hwnd))
+    except Exception:
+        return False
+
+
+def _is_topmost(hwnd):
+    try:
+        return bool(_user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST)
+    except Exception:
+        return False
+
+
+def _set_topmost(hwnd, on=True):
+    """置顶 / 取消置顶，返回是否成功。"""
+    if not _is_window(hwnd):
+        return False
+    try:
+        if on:
+            ok = bool(_user32.SetWindowPos(
+                hwnd, _HWND_TOPMOST, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW))
+            if ok:
+                _PINNED_HWNDS.add(hwnd)
+            return ok
+        # 取消置顶用 SWP_NOACTIVATE：别把焦点抢回启动器，游戏窗口要接管前台
+        ok = bool(_user32.SetWindowPos(
+            hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
+        _PINNED_HWNDS.discard(hwnd)
+        return ok
+    except Exception as e:
+        print(f"⚠️ {'置顶' if on else '取消置顶'}失败: {e}")
+        return False
+
+
+def release_launcher_topmost():
+    """取消启动器置顶。点击“开始”之后 / 脚本退出时必须调用：
+    启动器若仍置顶，会一直盖在随后启动的游戏窗口上面，后续识别全乱。"""
+    hwnds = list(_PINNED_HWNDS)
+    _PINNED_HWNDS.clear()
+    released = 0
+    for hwnd in hwnds:
+        try:
+            if _is_window(hwnd) and _is_topmost(hwnd):
+                _user32.SetWindowPos(hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0,
+                                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+                released += 1
+        except Exception as e:
+            print(f"⚠️ 取消启动器置顶失败: {e}")
+    if released:
+        print("📌 已取消启动器置顶")
+
+
+def _bring_to_foreground(hwnd):
+    """把窗口抢到前台并返回是否确认成功。
+
+    后台进程直接调 SetForegroundWindow 会被系统前台锁静默拒绝（返回 0），
+    pygetwindow 的 win.activate() 底层就是它，同样无效。这里：
+      1) 已经是前台：直接成功；
+      2) 附加到当前前台线程的输入队列 + 模拟一次 Alt 按键解除前台锁；
+      3) SetForegroundWindow / BringWindowToTop / SetActiveWindow；
+      4) 仍不行再用 SwitchToThisWindow 兜底。
+    """
+    try:
+        if _user32.GetForegroundWindow() == hwnd:
+            return True
+        fg = _user32.GetForegroundWindow()
+        cur_tid = _kernel32.GetCurrentThreadId()
+        tids = set()
+        for h in (fg, hwnd):
+            if h:
+                tid = _user32.GetWindowThreadProcessId(h, None)
+                if tid and tid != cur_tid:
+                    tids.add(tid)
+        attached = []
+        for tid in tids:
+            try:
+                if _user32.AttachThreadInput(cur_tid, tid, True):
+                    attached.append(tid)
+            except Exception:
+                pass
+        try:
+            _user32.keybd_event(VK_MENU, 0, 0, None)
+            _user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, None)
+            _user32.BringWindowToTop(hwnd)
+            _user32.SetForegroundWindow(hwnd)
+            _user32.SetActiveWindow(hwnd)
+            _user32.SetFocus(hwnd)
+        finally:
+            for tid in attached:
+                try:
+                    _user32.AttachThreadInput(cur_tid, tid, False)
+                except Exception:
+                    pass
+        if _user32.GetForegroundWindow() != hwnd:
+            try:
+                _user32.SwitchToThisWindow(hwnd, True)
+            except Exception:
+                pass
+        return _user32.GetForegroundWindow() == hwnd
+    except Exception:
+        return False
+
+
+def keep_launcher_visible(win):
+    """恢复最小化并把启动器置顶（不抢前台）。返回是否置顶成功。
+
+    为什么必须置顶：脚本靠整屏截图做模板匹配、靠模拟鼠标点击按钮。只要启动器
+    被别的窗口（浏览器 / MFA 主界面 / 聊天窗口）盖住，截图里就找不到按钮，
+    或者点击落到遮挡窗口上，任务会无故卡住。
+    等待界面/更新期间每轮轮询只置顶、不抢焦点，避免反复打断用户正在进行的操作；
+    真正抢前台放到点击按钮之前做。"""
+    hwnd = _hwnd_of(win)
+    if not hwnd:
+        return False
     try:
         if win.isMinimized:
             win.restore()
     except Exception:
         pass
     try:
-        win.activate()
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, SW_RESTORE)
+        else:
+            _user32.ShowWindow(hwnd, SW_SHOW)
     except Exception:
         pass
-    try:
-        u = ctypes.windll.user32
-        hwnd = getattr(win, "_hWnd", None) or getattr(win, "hwnd", None)
-        if hwnd:
-            u.ShowWindow(hwnd, 9)       # SW_RESTORE
-            u.SetForegroundWindow(hwnd)
-            u.BringWindowToTop(hwnd)
-    except Exception:
-        pass
+    return _set_topmost(hwnd, True)
+
+
+def force_foreground(win):
+    """恢复显示 + 置顶 + 抢占前台（真正点击按钮之前调用）。返回是否确认成功。"""
+    hwnd = _hwnd_of(win)
+    if not hwnd:
+        return False
+    top_ok = keep_launcher_visible(win)
+    fg_ok = _bring_to_foreground(hwnd)
+    return top_ok or fg_ok
+
+
+def ensure_launcher_on_top():
+    """截图前调用：把现有启动器窗口恢复显示并置顶，返回是否成功（找不到窗口返回 False）。
+
+    启动器只要不在最前面，整屏截图就可能拍不到它，模板匹配直接失效。所以每次
+    截图前都重新置顶一次——它可能被用户切走、被启动器自己取消，或者最小化。"""
+    wins = get_launcher_windows()
+    if not wins:
+        return False
+    ok = True
+    for w in wins:
+        if not keep_launcher_visible(w):
+            ok = False
+    return ok
 
 
 def wait_for_launcher_window(timeout=LAUNCHER_WAIT_TIMEOUT):
@@ -398,9 +599,12 @@ def wait_for_launcher_window(timeout=LAUNCHER_WAIT_TIMEOUT):
     while time.time() - start < timeout:
         wins = get_launcher_windows()
         if wins:
-            force_foreground(wins[0])
+            ok = force_foreground(wins[0])
             time.sleep(1)
-            print(f"✅ 已激活启动器窗口: {wins[0].title}")
+            if ok:
+                print(f"✅ 已置顶并激活启动器窗口: {wins[0].title}")
+            else:
+                print(f"⚠️ 已找到启动器窗口但置顶/激活未确认: {wins[0].title}")
             return True
         elapsed = int(time.time() - start)
         if elapsed - last_progress >= 5:
@@ -412,10 +616,13 @@ def wait_for_launcher_window(timeout=LAUNCHER_WAIT_TIMEOUT):
 
 
 def ensure_launcher_present(allow_relaunch=True):
-    """确保启动器窗口存在并置于前台；窗口/进程缺失时按需重新拉起。返回 bool。"""
+    """确保启动器窗口存在、可见且置顶；窗口/进程缺失时按需重新拉起。返回 bool。
+
+    这里只做“可见 + 置顶”，不抢前台：等待界面/更新期间每隔几秒跑一轮轮询，
+    每轮都抢焦点会打断用户操作；抢前台由点击前的 _click_launcher_button 负责。"""
     wins = get_launcher_windows()
     if wins:
-        force_foreground(wins[0])
+        ensure_launcher_on_top()
         return True
 
     # 没有窗口：先看进程在不在
@@ -423,7 +630,7 @@ def ensure_launcher_present(allow_relaunch=True):
         time.sleep(2)
         wins = get_launcher_windows()
         if wins:
-            force_foreground(wins[0])
+            ensure_launcher_on_top()
             return True
         return False  # 进程在但窗口还没出来（更新/加载中）
 
@@ -453,6 +660,63 @@ def relaunch_launcher():
 
 
 # ---------- 核心状态机：等待“开始”可点，期间处理“更新” ----------
+def _click_at(x, y):
+    """光标先移到目标位置、稍停，再按下左键（比一步瞬移+点击更稳）。"""
+    pyautogui.moveTo(x, y, duration=0.05)
+    time.sleep(0.1)
+    pyautogui.click()
+
+
+def _click_launcher_button(x, y):
+    """点击启动器上的按钮：先把启动器提到最前（置顶 + 抢前台）再点。"""
+    wins = get_launcher_windows()
+    if wins:
+        force_foreground(wins[0])
+        time.sleep(0.15)
+    _click_at(x, y)
+
+
+def click_start_and_verify(pos, start_matcher):
+    """点击“开始”并确认点击真正生效，返回 True/False。
+
+    为什么要确认：启动器不在最前面时，第一次点击可能只起到“激活窗口”的作用，
+    按钮本身不响应；若还有别的窗口盖在上面，点击更是直接落到别人身上。
+    所以点完之后观察一段时间：游戏进程出现，或“开始”按钮从画面上消失
+    （启动器已切到启动中界面 / 自己收起），才算生效；没生效就重新置顶再点，
+    最多 CLICK_VERIFY_ATTEMPTS 次，避免干等 180 秒才补点。"""
+    for attempt in range(1, CLICK_VERIFY_ATTEMPTS + 1):
+        try:
+            _click_launcher_button(pos[0], pos[1])
+        except Exception as e:
+            print(f"⚠️ 点击“开始”失败（第 {attempt} 次）: {e}")
+            time.sleep(POLL_INTERVAL)
+            continue
+        print(f"🖱️ 已点击“开始” {pos}（第 {attempt}/{CLICK_VERIFY_ATTEMPTS} 次），确认是否生效...")
+
+        t_click = time.time()
+        while time.time() - t_click < CLICK_VERIFY_TIMEOUT:
+            if process_running(GAME_PROCESS_NAME):
+                print("✅ 点击已生效：游戏进程已出现")
+                return True
+            time.sleep(1)
+            ensure_launcher_on_top()          # 验证截图前同样先置顶，确保拍到启动器
+            try:
+                still_there, _, _ = start_matcher.match(pyautogui.screenshot())
+            except Exception as e:
+                print(f"⚠️ 验证截图失败: {e}")
+                still_there = True
+            if not still_there:
+                print("✅ 点击已生效：启动器已离开“开始”界面")
+                return True
+
+        print(f"⚠️ 第 {attempt} 次点击后 {CLICK_VERIFY_TIMEOUT}s 内无反应（游戏进程未出现、"
+              f"“开始”按钮仍在），重新置顶后再试")
+        time.sleep(CLICK_RETRY_INTERVAL)
+
+    print("⛔ 多次点击“开始”均未生效")
+    return False
+
+
 def wait_ready_and_launch():
     """
     轮询启动器界面，直到可以点击“开始”：
@@ -506,6 +770,9 @@ def wait_ready_and_launch():
             continue
 
         time.sleep(0.3)
+        # 截图前置顶：启动器可能被用户切走、被自己取消置顶或最小化；不在最前面时
+        # 整屏截图拍不到按钮，模板匹配直接失效
+        ensure_launcher_on_top()
         try:
             screen = pyautogui.screenshot()
         except Exception as e:
@@ -522,20 +789,19 @@ def wait_ready_and_launch():
         # 1) 优先“开始”
         if s_found:
             print(f"🎯 找到“开始”按钮 {s_pos}（分数 {s_score:.3f}），点击！")
-            try:
-                pyautogui.click(s_pos[0], s_pos[1])
+            if click_start_and_verify(s_pos, start_matcher):
+                # 游戏即将接管前台：启动器继续置顶会盖住游戏窗口，必须立刻取消
+                release_launcher_topmost()
                 return True
-            except Exception as e:
-                print(f"⚠️ 点击“开始”失败: {e}")
-                time.sleep(POLL_INTERVAL)
-                continue
+            print("⛔ 点击“开始”按钮始终无响应，终止等待")
+            return False
 
         # 2) 更新确认弹窗（“发现新版本…是否立即更新?”）——点“确定”
         if c_found:
             if now - last_confirm_click >= CONFIRM_RECLICK_COOLDOWN:
                 print(f"✅ 检测到更新确认弹窗，点“确定” {c_pos}（分数 {c_score:.3f}）")
                 try:
-                    pyautogui.click(c_pos[0], c_pos[1])
+                    _click_launcher_button(c_pos[0], c_pos[1])
                     last_confirm_click = now
                 except Exception as e:
                     print(f"⚠️ 点击“确定”失败: {e}")
@@ -550,7 +816,7 @@ def wait_ready_and_launch():
             if now - last_update_click >= UPDATE_RECLICK_COOLDOWN and same_spot:
                 print(f"🔄 检测到“更新”按钮 {u_pos}（分数 {u_score:.3f}），点击，等待更新完成...")
                 try:
-                    pyautogui.click(u_pos[0], u_pos[1])
+                    _click_launcher_button(u_pos[0], u_pos[1])
                     last_update_click = now
                     last_update_pos = u_pos
                     update_clicked = True
@@ -658,12 +924,15 @@ def main():
         ensure_launcher_present()
         try:
             m = ButtonMatcher(BUTTON_IMAGE)
+            ensure_launcher_on_top()          # 截图前置顶，确保拍得到启动器
             ok, pos, _ = m.match(pyautogui.screenshot())
             if ok:
-                pyautogui.click(pos[0], pos[1])
+                _click_launcher_button(pos[0], pos[1])
                 print(f"🖱️ 已补点击“开始”: {pos}")
         except Exception as e:
             print(f"⚠️ 补点击失败: {e}")
+        finally:
+            release_launcher_topmost()        # 补点结束同样取消置顶，别盖住游戏窗口
         if not wait_for_game_process(GAME_WAIT_TIMEOUT):
             dump_failure("等待游戏进程超时（点击开始后未检测到游戏进程）")
             return 1
@@ -678,8 +947,12 @@ _EXIT_CODE = None
 
 def _log_exit(*_a):
     """atexit 兜底：无论正常返回、异常还是上层强杀（SIGTERM 路径），
-    都在调试日志里留一行结束记录。TerminateProcess 强杀时不会执行——
-    那种情况由包装器的 END rc= 行兜底。"""
+    都先取消启动器置顶、再在调试日志里留一行结束记录。TerminateProcess 强杀时
+    不会执行——那种情况由包装器的 END rc= 行兜底。"""
+    try:
+        release_launcher_topmost()
+    except Exception:
+        pass
     try:
         with open(DEBUG_LOG, "a", encoding="utf-8") as f:
             ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
