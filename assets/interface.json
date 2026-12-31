@@ -1,10 +1,10 @@
 {
   "interface_version": 2,
   "name": "Tide-Watcher",
-  "description": "Tide-Watcher自动化",
+  "description": "《潮汐守望者》自动化脚本：基于 MaaFramework，覆盖日常任务、副本刷体力与公会内容（支持桌面端与安卓端）",
   "contact": "",
   "license": "MIT",
-  "welcome": "注意看任务介绍！！！！！！",
+  "welcome": "欢迎使用《潮汐守望者》自动化脚本！请先阅读各任务说明：多项内容已由「一键完成」覆盖，对应任务归入「已归档」并默认关闭；刷体力前请先选好副本类型。",
   "version": "1.8.4",
   "controller": [
     {
@@ -16,12 +16,16 @@
         "screencap": "PrintWindow",
         "mouse": "Seize",
         "keyboard": "Seize"
-      }
+      },
+      "label": "桌面端（Windows）",
+      "description": "连接窗口标题包含「潮汐守望者」或「Watcher Of Realms」的客户端窗口，PrintWindow 截图、Seize 鼠键"
     },
     {
       "name": "安卓端",
       "type": "Adb",
-      "display_short_side": 720
+      "display_short_side": 720,
+      "label": "安卓端（ADB）",
+      "description": "通过 ADB 连接安卓模拟器或真机，推荐 MuMu 模拟器（分辨率 1920 × 1080）"
     }
   ],
   "pretask": {
@@ -47,7 +51,7 @@
       "name": "🎮 登录游戏",
       "entry": "启动游戏开始",
       "default_check": true,
-      "description": "自动进入游戏",
+      "description": "启动或进入游戏主界面，可在选项中选择启动方式",
       "option": [
         "启动游戏方式"
       ],
@@ -58,7 +62,7 @@
       "name": "🎁 领取商城免费礼包",
       "entry": "领取商城免费礼包开始",
       "default_check": true,
-      "description": "领取商城各类免费礼包",
+      "description": "领取商城中的各类免费礼包",
       "label": "🎁 领取商城免费礼包",
       "doc": "自动完成「🎁 领取商城免费礼包」。"
     },
@@ -66,7 +70,7 @@
       "name": "⚡ 一键完成",
       "entry": "一键完成开始",
       "default_check": true,
-      "description": "自动执行一键完成（每日目标/每周目标及可一键完成内容）",
+      "description": "自动执行「一键完成」，覆盖每日目标、每周目标及其他可一键完成的内容",
       "label": "⚡ 一键完成",
       "doc": "自动完成「⚡ 一键完成」。"
     },
@@ -74,7 +78,7 @@
       "name": "✉️领取邮件奖励",
       "entry": "开始领取邮箱奖励",
       "default_check": true,
-      "description": "领取邮件",
+      "description": "领取邮箱内的全部奖励",
       "label": "✉️领取邮件奖励",
       "doc": "自动完成「✉️领取邮件奖励」。"
     },
@@ -90,7 +94,7 @@
       "name": "🛒 矮人超市购买",
       "entry": "矮人超市购买开始",
       "default_check": true,
-      "description": "购买一次矮人超市金币商品并执行一次一键购买（需要预设好购买的物品；请保证货币充足！！！！）",
+      "description": "购买一次矮人超市金币商品并执行一次「一键购买」（需预先设好购买清单，并保证货币充足）",
       "label": "🛒 矮人超市购买",
       "doc": "自动完成「🛒 矮人超市购买」。"
     },
@@ -106,7 +110,7 @@
       "name": "⚔️ 刷体力",
       "entry": "进入副本选择",
       "default_check": true,
-      "description": "自动刷副本（可在下方选择要刷的副本类型）",
+      "description": "按选项自动刷取指定副本",
       "option": [
         "副本选择"
       ],
@@ -117,7 +121,7 @@
       "name": "📦 分解角色",
       "entry": "分解角色开始节点",
       "default_check": true,
-      "description": "自动遣散一星二星三星角色，以保证英雄数量不会超出仓库",
+      "description": "自动遣散一星至三星角色，避免英雄数量超出仓库上限",
       "label": "📦 分解角色",
       "doc": "自动完成「📦 分解角色」。"
     },
@@ -125,7 +129,7 @@
       "name": "🐉 公会巨龙",
       "entry": "工会巨龙任务开始",
       "default_check": true,
-      "description": "挑战两次巨龙",
+      "description": "挑战两次公会巨龙，难度可分别在选项中设置",
       "option": [
         "巨龙第一次难度",
         "巨龙第二次难度"
@@ -137,7 +141,7 @@
       "name": "📋 领取任务奖励第一次",
       "entry": "进入任务界面开始",
       "default_check": true,
-      "description": "领取任务奖励",
+      "description": "领取当前的任务奖励",
       "label": "📋 领取任务奖励第一次",
       "doc": "自动完成「📋 领取任务奖励第一次」。"
     },
@@ -145,7 +149,7 @@
       "name": "⚡ 装备升级",
       "entry": "装备升级开始",
       "default_check": true,
-      "description": "自动强化装备至4级；如果每日任务没有强化装备任务，就跳过；请保证你有可升级的装备！！！！",
+      "description": "自动将装备强化至 4 级；若每日任务没有强化装备任务则跳过（需备有可升级装备）",
       "label": "⚡ 装备升级",
       "doc": "自动完成「⚡ 装备升级」。"
     },
@@ -153,7 +157,7 @@
       "name": "🔮 英灵召唤一次",
       "entry": "开始英灵召唤一次任务",
       "default_check": true,
-      "description": "自动进行一次英灵召唤，如果每日任务没有召唤一次任务，就跳过",
+      "description": "进行一次英灵召唤；若每日任务没有召唤任务则跳过",
       "label": "🔮 英灵召唤一次",
       "doc": "自动完成「🔮 英灵召唤一次」。"
     },
@@ -161,7 +165,7 @@
       "name": "📋 领取任务奖励第二次",
       "entry": "进入任务界面开始",
       "default_check": true,
-      "description": "领取任务奖励",
+      "description": "领取后续的任务奖励",
       "label": "📋 领取任务奖励第二次",
       "doc": "自动完成「📋 领取任务奖励第二次」。"
     },
@@ -169,7 +173,7 @@
       "name": "🏛️ 公会奖励领取",
       "entry": "开始公会奖励领取",
       "default_check": true,
-      "description": "领取公会的待领取奖励；不领取工会战奖励！！",
+      "description": "领取公会的待领取奖励（不含公会战奖励）",
       "label": "🏛️ 公会奖励领取",
       "doc": "自动完成「🏛️ 公会奖励领取」。"
     },
@@ -177,7 +181,7 @@
       "name": "🎟️ 通行证奖励领取",
       "entry": "开始进入通行证",
       "default_check": true,
-      "description": "通行证奖励领取",
+      "description": "领取通行证奖励",
       "label": "🎟️ 通行证奖励领取",
       "doc": "自动完成「🎟️ 通行证奖励领取」。"
     },
@@ -185,7 +189,7 @@
       "name": "🔄 每周交易所交易",
       "entry": "每周交易所交易开始",
       "default_check": true,
-      "description": "每周交易所交易",
+      "description": "完成每周交易所交易",
       "label": "🔄 每周交易所交易",
       "doc": "自动完成「🔄 每周交易所交易」。"
     },
@@ -193,7 +197,7 @@
       "name": "⛏️ 矿场领取（归档）",
       "entry": "点击矿场",
       "default_check": false,
-      "description": "领取矿场。归档说明：已由「一键完成」覆盖，默认关闭；如需单独执行请手动开启。",
+      "description": "领取矿场资源；已由「一键完成」覆盖，默认关闭，需要时可单独开启",
       "label": "⛏️ 矿场领取（归档）",
       "doc": "自动完成「⛏️ 矿场领取」。"
     },
@@ -201,7 +205,7 @@
       "name": "👥 领取友情点（归档）",
       "entry": "点击好友图标",
       "default_check": false,
-      "description": "领取并赠送友情点。归档说明：对应一键完成中的「赠送和领取友情点」，已由「一键完成」覆盖，默认关闭；如需单独执行请手动开启。",
+      "description": "领取并赠送友情点；对应一键完成中的「赠送和领取友情点」，默认关闭",
       "label": "👥 领取友情点（归档）",
       "doc": "自动完成「👥 领取友情点」。"
     },
@@ -209,7 +213,7 @@
       "name": "⛵ 航海（归档）",
       "entry": "航海启动",
       "default_check": false,
-      "description": "启动航海任务；航海任务为上一次派遣目标。归档说明：对应图片中的「出海」，已由「一键完成」覆盖，默认关闭；如需单独执行请手动开启。",
+      "description": "启动航海任务（目标为上一次的派遣目标）；对应一键完成中的「出海」，默认关闭",
       "label": "⛵ 航海（归档）",
       "doc": "自动完成「⛵ 航海」。"
     },
@@ -217,7 +221,7 @@
       "name": "🌊 魔潮扫荡（归档）",
       "entry": "魔潮扫荡开始节点",
       "default_check": false,
-      "description": "自动扫荡魔潮副本。归档说明：已由「一键完成」覆盖，默认关闭；如需单独执行请手动开启。",
+      "description": "自动扫荡魔潮副本；已由「一键完成」覆盖，默认关闭",
       "label": "🌊 魔潮扫荡（归档）",
       "doc": "自动完成「🌊 魔潮扫荡」。"
     },
@@ -225,7 +229,7 @@
       "name": "⏰ 在线奖励领取（归档）",
       "entry": "开始在线奖励领取",
       "default_check": false,
-      "description": "领取在线时长奖励。归档说明：对应图片中的「每日在线奖励」，已由「一键完成」覆盖，默认关闭；如需单独执行请手动开启。",
+      "description": "领取在线时长奖励；对应一键完成中的「每日在线奖励」，默认关闭",
       "label": "⏰ 在线奖励领取（归档）",
       "doc": "自动完成「⏰ 在线奖励领取」。"
     },
@@ -233,7 +237,7 @@
       "name": "🗿 泰坦废墟任务（归档）",
       "entry": "泰坦废墟任务开始",
       "default_check": false,
-      "description": "自动完成泰坦废墟。归档说明：对应图片中的「泰坦废墟领奖和扫荡」，已由「一键完成」覆盖，默认关闭；如需单独执行请手动开启。",
+      "description": "自动完成泰坦废墟领奖与扫荡；对应一键完成中的「泰坦废墟领奖和扫荡」，默认关闭",
       "label": "🗿 泰坦废墟任务（归档）",
       "doc": "自动完成「🗿 泰坦废墟任务」。"
     },
@@ -241,7 +245,7 @@
       "name": "🚢 休伯利安（归档）",
       "entry": "休伯利安启动",
       "default_check": false,
-      "description": "领取每日休伯利安奖励。归档说明：已由「一键完成」覆盖，默认关闭；如需单独执行请手动开启。",
+      "description": "领取每日休伯利安奖励；已由「一键完成」覆盖，默认关闭",
       "label": "🚢 休伯利安（归档）",
       "doc": "自动完成「🚢 休伯利安」。"
     }
@@ -250,7 +254,7 @@
     "副本选择": {
       "type": "select",
       "label": "副本选择",
-      "description": "选择要自动刷取的副本类型",
+      "description": "选择「刷体力」要刷取的副本类型，默认装备本三",
       "default_case": "装备本三",
       "cases": [
         {
@@ -310,13 +314,13 @@
     "启动游戏方式": {
       "type": "select",
       "label": "启动游戏方式",
-      "description": "选择登录游戏时的启动方式",
+      "description": "选择「登录游戏」任务的启动方式，默认直接执行任务",
       "default_case": "直接执行任务",
       "cases": [
         {
           "name": "直接执行任务",
           "label": "直接执行任务",
-          "description": "默认方式，直接进入游戏",
+          "description": "直接进入游戏执行任务（默认）",
           "pipeline_override": {
             "启动游戏开始": {
               "next": [
@@ -328,7 +332,7 @@
         {
           "name": "启动游戏",
           "label": "启动游戏",
-          "description": "启动游戏应用（不是模拟器不要用）",
+          "description": "启动游戏应用（非模拟器环境请勿选择）",
           "pipeline_override": {
             "启动游戏开始": {
               "next": [
@@ -342,7 +346,7 @@
     "巨龙第一次难度": {
       "type": "select",
       "label": "巨龙第一次难度",
-      "description": "选择公会巨龙第一次挑战的难度",
+      "description": "选择第一次挑战公会巨龙的难度，默认噩梦Ⅲ",
       "default_case": "first_nightmare_3",
       "cases": [
         {
@@ -386,7 +390,7 @@
     "巨龙第二次难度": {
       "type": "select",
       "label": "巨龙第二次难度",
-      "description": "选择公会巨龙第二次挑战的难度",
+      "description": "选择第二次挑战公会巨龙的难度，默认噩梦IV",
       "default_case": "second_nightmare_4",
       "cases": [
         {
