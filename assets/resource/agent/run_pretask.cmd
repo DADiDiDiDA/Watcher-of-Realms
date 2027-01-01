@@ -25,6 +25,9 @@ rem     21  no usable Python found (missing psutil / pyautogui ...)
 rem     *   otherwise the Python exit code is passed through unchanged
 rem ============================================================
 setlocal EnableExtensions
+rem unify the log encoding: cmd echo lines + python output both go to the log
+rem as UTF-8, otherwise %DATE% (Chinese weekday) is GBK while python is UTF-8
+chcp 65001 >nul 2>&1
 cd /d "%~dp0"
 
 rem logs live inside __pycache__ : it is gitignored, so runtime files never
@@ -82,12 +85,15 @@ if defined PRETASK_SELFTEST (
     exit /b 0
 )
 
-rem -u / PYTHONIOENCODING: when stdout is a file Python buffers in blocks,
-rem so a killed process loses the tail of the log; force line buffering and
-rem a fixed encoding so the log stays readable.
+rem -u / PYTHONIOENCODING: force line buffering and a fixed encoding so the
+rem log stays readable and a killed process does not lose the log tail
+rem NOTE: do NOT redirect python stdout into the log here. A leftover pretask
+rem process would keep the log file handle open (append mode) and make the next
+rem run fail to open it, exiting instantly without any log. The Python script
+rem appends each line to pretask_run.log itself (open/write/close per line).
 set "PYTHONUNBUFFERED=1"
 set "PYTHONIOENCODING=utf-8"
-"%PYEXE%" -u "%~dp0launch_via_launcher.py" >>"%LOG%" 2>&1
+"%PYEXE%" -u "%~dp0launch_via_launcher.py"
 set "RC=%ERRORLEVEL%"
 
 >>"%LOG%" echo ===== %DATE% %TIME% END rc=%RC% =====

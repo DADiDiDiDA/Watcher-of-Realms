@@ -13,6 +13,7 @@ import sys
 import time
 import shutil
 import zipfile
+import json
 import datetime
 import ctypes
 
@@ -70,6 +71,8 @@ CACHE_DIR = r"D:\Automate\Cache"
 
 # 日志文件（脚本自己的调试日志）
 DEBUG_LOG = os.path.join(LOG_DIR, "pretask_debug.log")
+RUN_LOG = os.path.join(LOG_DIR, "pretask_run.log")
+RUN_PID_FILE = os.path.join(LOG_DIR, "pretask.pid")
 
 # ---------- 时间参数（按需调整） ----------
 LAUNCHER_WAIT_TIMEOUT = 90       # 拉起后等待启动器窗口出现的最长时间
@@ -89,18 +92,104 @@ PROGRESS_LOG_INTERVAL = 20       # 进度日志打印间隔
 CLICK_VERIFY_ATTEMPTS = 3        # 单轮最多连点“开始”几次
 CLICK_VERIFY_TIMEOUT = 12        # 每次点击后观察多久判定是否生效
 CLICK_RETRY_INTERVAL = 4         # 判定未生效后，隔多久再点下一次
+CLICK_VERIFY_OCR_INTERVAL = 2    # 点击后验证模板匹配的间隔
 
 # 总时间预算：MFA 那边 pretask 没有超时，脚本一旦卡住连接任务就永远等不到。
 # 这里给整次运行一个硬上限，到点主动失败并打包现场（正常成功只需约 20 秒，
 # 大版本更新的下载期也算在预算内；预算比连接任务的多次重试窗口短，
 # 留给 MFA 自己重试的机会比挂死 30 分钟更有价值）。
-TOTAL_BUDGET = 12 * 60
+TOTAL_BUDGET = 25 * 60
 
 # 日志与失败打包的保留天数，超过就清掉
 LOG_RETENTION_DAYS = 7
 
 # 进程启动时间（monotonic，不受系统对时影响），用于总预算判断
 T_START = time.monotonic()
+
+def log(msg):
+    """统一日志：带时间戳写 stdout，并逐行追加到 pretask_run.log。
+    日志由脚本自己写入文件，不由 cmd 重定向 stdout：
+    否则残留进程会长期占用日志句柄，导致下一次 pretask 无法写日志直接失败。"""
+    line = f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {msg}"
+    print(line, flush=True)
+    try:
+        with open(RUN_LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def _is_script_pid(pid, script_name):
+    try:
+        p = psutil.Process(pid)
+        if not p.is_running() or p.status() == psutil.STATUS_ZOMBIE:
+            return False
+        return script_name.lower() in " ".join(p.cmdline() or []).lower()
+    except Exception:
+        return False
+
+
+def reset_stale_launch():
+    """单实例：结束上一次残留的本脚本进程（例如 MFA 停止任务时未被终止的旧 pretask），
+    避免旧流程继续点击启动器或杀掉本轮新拉起的游戏/启动器。"""
+    try:
+        old = 0
+        if os.path.isfile(RUN_PID_FILE):
+            with open(RUN_PID_FILE, "r", encoding="utf-8") as f:
+                old = int((f.read() or "0").strip() or 0)
+        if old and old != os.getpid() and _is_script_pid(old, "launch_via_launcher.py"):
+            log(f"ℹ️ 发现残留的旧 pretask 进程 pid={old}，结束它以接管本次运行")
+            try:
+                p = psutil.Process(old)
+                p.terminate()
+                try:
+                    p.wait(timeout=3)
+                except Exception:
+                    pass
+                if _is_script_pid(old, "launch_via_launcher.py"):
+                    p.kill()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        with open(RUN_PID_FILE, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except Exception:
+        pass
+
+
+def release_launch_pid():
+    try:
+        if os.path.isfile(RUN_PID_FILE):
+            # Windows 下不能删除仍被打开的文件：先读完并关闭句柄，再删除
+            with open(RUN_PID_FILE, "r", encoding="utf-8") as f:
+                content = (f.read() or "").strip()
+            if content == str(os.getpid()):
+                os.remove(RUN_PID_FILE)
+    except Exception:
+        pass
+
+
+def is_win32_controller():
+    """按 MFAAvalonia 注入的 PI_CONTROLLER 快照校验控制器类型。
+    非 Win32 返回 (False, 原因)，pretask 应以退出码 0 跳过；
+    未提供或解析失败时按 Win32 继续，不阻塞。"""
+    raw = str(os.environ.get("PI_CONTROLLER") or "").strip()
+    if not raw:
+        return True, "未提供 PI_CONTROLLER（独立运行），按 Win32 控制器继续"
+    try:
+        info = json.loads(raw)
+    except Exception:
+        return True, "PI_CONTROLLER 无法解析，按 Win32 控制器继续"
+    if not isinstance(info, dict):
+        return True, "PI_CONTROLLER 非对象，按 Win32 控制器继续"
+    typ = str(info.get("type") or info.get("Type") or "").strip()
+    name = str(info.get("name") or info.get("Name") or "").strip()
+    if typ and typ.lower() != "win32":
+        return False, (f"当前控制器「{name or '未知'}」类型为 {typ}，"
+                       "仅 Win32 控制器执行 pretask")
+    return True, f"控制器「{name or '桌面端'}」类型 {typ or 'Win32'}"
 
 
 def budget_left():
@@ -185,9 +274,9 @@ def cleanup_old_logs(days=LOG_RETENTION_DAYS):
                 try:
                     if os.path.getmtime(f) < cutoff:
                         os.remove(f)
-                        print(f"🧹 已清理过期日志: {f}")
+                        log(f"🧹 已清理过期日志: {f}")
                 except Exception as e:
-                    print(f"⚠️ 清理失败 {f}: {e}")
+                    log(f"⚠️ 清理失败 {f}: {e}")
 
 
 # ---------- 失败时截图 + 打包 ----------
@@ -211,12 +300,13 @@ def dump_failure(reason=""):
         shot_path = os.path.join(work_dir, "screen.png")
         try:
             pyautogui.screenshot(shot_path)
-            print(f"📷 已截图: {shot_path}")
+            log(f"📷 已截图: {shot_path}")
         except Exception as e:
-            print(f"⚠️ 截图失败: {e}")
+            log(f"⚠️ 截图失败: {e}")
 
         # 2. 收集日志
         log_files = [
+            RUN_LOG,
             DEBUG_LOG,
             os.path.join(SCRIPT_DIR, "launch_via_launcher.log"),
         ]
@@ -225,7 +315,7 @@ def dump_failure(reason=""):
                 try:
                     shutil.copy2(lf, work_dir)
                 except Exception as e:
-                    print(f"⚠️ 复制日志失败 {lf}: {e}")
+                    log(f"⚠️ 复制日志失败 {lf}: {e}")
 
         # 3. 写一份说明
         info_path = os.path.join(work_dir, "reason.txt")
@@ -260,9 +350,9 @@ def dump_failure(reason=""):
         # 5. 删除临时目录，只留 zip
         shutil.rmtree(work_dir, ignore_errors=True)
 
-        print(f"📦 已打包失败信息: {zip_path}")
+        log(f"📦 已打包失败信息: {zip_path}")
     except Exception as e:
-        print(f"⚠️ 打包失败: {e}")
+        log(f"⚠️ 打包失败: {e}")
 
 
 # ---------- 结束指定名称的进程（使用项目已依赖的 psutil） ----------
@@ -292,25 +382,25 @@ def process_running(name):
 def close_game_process():
     try:
         if kill_process_by_name(GAME_PROCESS_NAME):
-            print(f"✅ 已关闭游戏进程: {GAME_PROCESS_NAME}")
+            log(f"✅ 已关闭游戏进程: {GAME_PROCESS_NAME}")
             time.sleep(2)
         else:
-            print(f"ℹ️ 游戏进程未运行: {GAME_PROCESS_NAME}")
+            log(f"ℹ️ 游戏进程未运行: {GAME_PROCESS_NAME}")
         return True
     except Exception as e:
-        print(f"❌ 关闭进程异常: {e}")
+        log(f"❌ 关闭进程异常: {e}")
         return False
 
 
 def close_launcher_process():
     try:
         if kill_process_by_name(LAUNCHER_PROCESS_NAME):
-            print(f"✅ 已关闭启动器进程: {LAUNCHER_PROCESS_NAME}")
+            log(f"✅ 已关闭启动器进程: {LAUNCHER_PROCESS_NAME}")
         else:
-            print(f"ℹ️ 启动器进程未运行: {LAUNCHER_PROCESS_NAME}")
+            log(f"ℹ️ 启动器进程未运行: {LAUNCHER_PROCESS_NAME}")
         return True
     except Exception as e:
-        print(f"❌ 关闭启动器进程异常: {e}")
+        log(f"❌ 关闭启动器进程异常: {e}")
         return False
 
 
@@ -327,7 +417,7 @@ class ButtonMatcher:
 
     def _load(self):
         if not os.path.isfile(self.image_path):
-            print(f"ℹ️ 按钮模板不存在: {self.image_path}")
+            log(f"ℹ️ 按钮模板不存在: {self.image_path}")
             return
         try:
             import cv2 as _cv2
@@ -336,9 +426,9 @@ class ButtonMatcher:
             self.template = _cv2.imread(self.image_path)
             if self.template is not None:
                 self.th, self.tw = self.template.shape[:2]
-                print(f"🖼️ 已加载模板 {os.path.basename(self.image_path)}: {self.tw}x{self.th}")
+                log(f"🖼️ 已加载模板 {os.path.basename(self.image_path)}: {self.tw}x{self.th}")
         except Exception as e:
-            print(f"ℹ️ 未启用 OpenCV（{e}），回退 pyautogui.locate")
+            log(f"ℹ️ 未启用 OpenCV（{e}），回退 pyautogui.locate")
             self.template = None
 
     def match(self, screen_img):
@@ -355,7 +445,7 @@ class ButtonMatcher:
                     return True, (int(cx), int(cy)), float(max_val)
                 return False, None, float(max_val)
             except Exception as e:
-                print(f"⚠️ OpenCV 匹配出错，本次回退 pyautogui: {e}")
+                log(f"⚠️ OpenCV 匹配出错，本次回退 pyautogui: {e}")
         # pyautogui 回退
         try:
             box = pyautogui.locate(self.image_path, screen_img, confidence=self.confidence)
@@ -372,7 +462,7 @@ def get_launcher_windows():
     try:
         return gw.getWindowsWithTitle(WINDOW_TITLE_KEYWORD)
     except Exception as e:
-        print(f"⚠️ 获取窗口出错: {e}")
+        log(f"⚠️ 获取窗口出错: {e}")
         return []
 
 
@@ -468,7 +558,7 @@ def _set_topmost(hwnd, on=True):
         _PINNED_HWNDS.discard(hwnd)
         return ok
     except Exception as e:
-        print(f"⚠️ {'置顶' if on else '取消置顶'}失败: {e}")
+        log(f"⚠️ {'置顶' if on else '取消置顶'}失败: {e}")
         return False
 
 
@@ -485,9 +575,9 @@ def release_launcher_topmost():
                                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
                 released += 1
         except Exception as e:
-            print(f"⚠️ 取消启动器置顶失败: {e}")
+            log(f"⚠️ 取消启动器置顶失败: {e}")
     if released:
-        print("📌 已取消启动器置顶")
+        log("📌 已取消启动器置顶")
 
 
 def _bring_to_foreground(hwnd):
@@ -593,7 +683,7 @@ def ensure_launcher_on_top():
 
 
 def wait_for_launcher_window(timeout=LAUNCHER_WAIT_TIMEOUT):
-    print(f"⏳ 等待启动器窗口（标题含 '{WINDOW_TITLE_KEYWORD}'，超时 {timeout}s）...")
+    log(f"⏳ 等待启动器窗口（标题含 '{WINDOW_TITLE_KEYWORD}'，超时 {timeout}s）...")
     start = time.time()
     last_progress = 0
     while time.time() - start < timeout:
@@ -602,16 +692,16 @@ def wait_for_launcher_window(timeout=LAUNCHER_WAIT_TIMEOUT):
             ok = force_foreground(wins[0])
             time.sleep(1)
             if ok:
-                print(f"✅ 已置顶并激活启动器窗口: {wins[0].title}")
+                log(f"✅ 已置顶并激活启动器窗口: {wins[0].title}")
             else:
-                print(f"⚠️ 已找到启动器窗口但置顶/激活未确认: {wins[0].title}")
+                log(f"⚠️ 已找到启动器窗口但置顶/激活未确认: {wins[0].title}")
             return True
         elapsed = int(time.time() - start)
         if elapsed - last_progress >= 5:
-            print(f"⏳ 等待启动器... {elapsed}s")
+            log(f"⏳ 等待启动器... {elapsed}s")
             last_progress = elapsed
         time.sleep(1)
-    print(f"⚠️ 等待启动器窗口超时（{timeout}s）")
+    log(f"⚠️ 等待启动器窗口超时（{timeout}s）")
     return False
 
 
@@ -636,11 +726,11 @@ def ensure_launcher_present(allow_relaunch=True):
 
     # 进程也不在：允许的话重新拉起
     if allow_relaunch:
-        print("🔁 启动器进程不存在，重新拉起...")
+        log("🔁 启动器进程不存在，重新拉起...")
         try:
             os.startfile(LAUNCHER_LNK)
         except Exception as e:
-            print(f"⚠️ 重新拉起启动器失败: {e}")
+            log(f"⚠️ 重新拉起启动器失败: {e}")
             return False
         return wait_for_launcher_window(LAUNCHER_WAIT_TIMEOUT)
     return False
@@ -648,13 +738,13 @@ def ensure_launcher_present(allow_relaunch=True):
 
 def relaunch_launcher():
     """关闭可能卡死的启动器进程后重新拉起，等窗口出现（等待时长受总预算约束）。"""
-    print("🔁 关闭启动器进程并重新拉起...")
+    log("🔁 关闭启动器进程并重新拉起...")
     close_launcher_process()
     time.sleep(3)
     try:
         os.startfile(LAUNCHER_LNK)
     except Exception as e:
-        print(f"❌ 重新拉起失败: {e}")
+        log(f"❌ 重新拉起失败: {e}")
         return False
     return wait_for_launcher_window(min(LAUNCHER_WAIT_TIMEOUT, max(1, budget_left())))
 
@@ -688,32 +778,38 @@ def click_start_and_verify(pos, start_matcher):
         try:
             _click_launcher_button(pos[0], pos[1])
         except Exception as e:
-            print(f"⚠️ 点击“开始”失败（第 {attempt} 次）: {e}")
+            log(f"⚠️ 点击“开始”失败（第 {attempt} 次）: {e}")
             time.sleep(POLL_INTERVAL)
             continue
-        print(f"🖱️ 已点击“开始” {pos}（第 {attempt}/{CLICK_VERIFY_ATTEMPTS} 次），确认是否生效...")
+        log(f"🖱️ 已点击“开始” {pos}（第 {attempt}/{CLICK_VERIFY_ATTEMPTS} 次），确认是否生效...")
 
         t_click = time.time()
+        last_check = t_click
         while time.time() - t_click < CLICK_VERIFY_TIMEOUT:
             if process_running(GAME_PROCESS_NAME):
-                print("✅ 点击已生效：游戏进程已出现")
+                log("✅ 点击已生效：游戏进程已出现")
                 return True
-            time.sleep(1)
-            ensure_launcher_on_top()          # 验证截图前同样先置顶，确保拍到启动器
-            try:
-                still_there, _, _ = start_matcher.match(pyautogui.screenshot())
-            except Exception as e:
-                print(f"⚠️ 验证截图失败: {e}")
-                still_there = True
-            if not still_there:
-                print("✅ 点击已生效：启动器已离开“开始”界面")
-                return True
+            # 启动器窗口消失/收起不能直接当作点击生效：只有游戏进程出现，
+            # 或截图确认“开始”按钮离开就绪状态才算成功，否则交给外层恢复流程
+            now = time.time()
+            if now - last_check >= CLICK_VERIFY_OCR_INTERVAL and get_launcher_windows():
+                last_check = now
+                ensure_launcher_on_top()
+                try:
+                    still_there, _, _ = start_matcher.match(pyautogui.screenshot())
+                except Exception as e:
+                    log(f"⚠️ 验证截图失败: {e}")
+                    still_there = True
+                if not still_there:
+                    log("✅ 点击已生效：启动器已离开“开始”界面")
+                    return True
+            time.sleep(0.5)
 
-        print(f"⚠️ 第 {attempt} 次点击后 {CLICK_VERIFY_TIMEOUT}s 内无反应（游戏进程未出现、"
+        log(f"⚠️ 第 {attempt} 次点击后 {CLICK_VERIFY_TIMEOUT}s 内无反应（游戏进程未出现、"
               f"“开始”按钮仍在），重新置顶后再试")
         time.sleep(CLICK_RETRY_INTERVAL)
 
-    print("⛔ 多次点击“开始”均未生效")
+    log("⛔ 多次点击“开始”均未生效")
     return False
 
 
@@ -730,7 +826,7 @@ def wait_ready_and_launch():
     confirm_matcher = ButtonMatcher(CONFIRM_BUTTON_IMAGE)
 
     if start_matcher.template is None and not os.path.isfile(BUTTON_IMAGE):
-        print(f"❌ 开始按钮模板缺失，无法继续: {BUTTON_IMAGE}")
+        log(f"❌ 开始按钮模板缺失，无法继续: {BUTTON_IMAGE}")
         return False
 
     t0 = time.time()
@@ -757,10 +853,10 @@ def wait_ready_and_launch():
                 stuck_since = time.time()
             elif time.time() - stuck_since >= LAUNCHER_STUCK_TIMEOUT:
                 if relaunch_count >= LAUNCHER_RELAUNCH_MAX:
-                    print(f"⛔ 启动器重拉 {relaunch_count} 次仍未正常出现，放弃等待")
+                    log(f"⛔ 启动器重拉 {relaunch_count} 次仍未正常出现，放弃等待")
                     return False
                 relaunch_count += 1
-                print(f"🔄 启动器已 {LAUNCHER_STUCK_TIMEOUT}s 未正常出现"
+                log(f"🔄 启动器已 {LAUNCHER_STUCK_TIMEOUT}s 未正常出现"
                       f"（第 {relaunch_count}/{LAUNCHER_RELAUNCH_MAX} 次重拉）")
                 stuck_since = None
                 if not relaunch_launcher():
@@ -776,7 +872,7 @@ def wait_ready_and_launch():
         try:
             screen = pyautogui.screenshot()
         except Exception as e:
-            print(f"⚠️ 截图失败: {e}")
+            log(f"⚠️ 截图失败: {e}")
             time.sleep(POLL_INTERVAL)
             continue
 
@@ -788,23 +884,23 @@ def wait_ready_and_launch():
 
         # 1) 优先“开始”
         if s_found:
-            print(f"🎯 找到“开始”按钮 {s_pos}（分数 {s_score:.3f}），点击！")
+            log(f"🎯 找到“开始”按钮 {s_pos}（分数 {s_score:.3f}），点击！")
             if click_start_and_verify(s_pos, start_matcher):
                 # 游戏即将接管前台：启动器继续置顶会盖住游戏窗口，必须立刻取消
                 release_launcher_topmost()
                 return True
-            print("⛔ 点击“开始”按钮始终无响应，终止等待")
+            log("⛔ 点击“开始”按钮始终无响应，终止等待")
             return False
 
         # 2) 更新确认弹窗（“发现新版本…是否立即更新?”）——点“确定”
         if c_found:
             if now - last_confirm_click >= CONFIRM_RECLICK_COOLDOWN:
-                print(f"✅ 检测到更新确认弹窗，点“确定” {c_pos}（分数 {c_score:.3f}）")
+                log(f"✅ 检测到更新确认弹窗，点“确定” {c_pos}（分数 {c_score:.3f}）")
                 try:
                     _click_launcher_button(c_pos[0], c_pos[1])
                     last_confirm_click = now
                 except Exception as e:
-                    print(f"⚠️ 点击“确定”失败: {e}")
+                    log(f"⚠️ 点击“确定”失败: {e}")
 
         # 3) 更新按钮（仅在没有确认弹窗时才点，避免点被弹窗遮住的“更新”）
         #    冷却拉长到 5 分钟，且要求按钮位置与上次点击一致（±20px）——
@@ -814,113 +910,120 @@ def wait_ready_and_launch():
                          or abs(u_pos[0] - last_update_pos[0]) <= 20
                          and abs(u_pos[1] - last_update_pos[1]) <= 20)
             if now - last_update_click >= UPDATE_RECLICK_COOLDOWN and same_spot:
-                print(f"🔄 检测到“更新”按钮 {u_pos}（分数 {u_score:.3f}），点击，等待更新完成...")
+                log(f"🔄 检测到“更新”按钮 {u_pos}（分数 {u_score:.3f}），点击，等待更新完成...")
                 try:
                     _click_launcher_button(u_pos[0], u_pos[1])
                     last_update_click = now
                     last_update_pos = u_pos
                     update_clicked = True
                 except Exception as e:
-                    print(f"⚠️ 点击“更新”失败: {e}")
+                    log(f"⚠️ 点击“更新”失败: {e}")
 
         # 进度日志
         elapsed = int(time.time() - t0)
         if elapsed - last_progress >= PROGRESS_LOG_INTERVAL:
             state = "更新/安装中（等待“开始”出现）" if update_clicked else "等待界面就绪"
-            print(f"⏳ {state}... 已等待 {elapsed}s / 上限 {READY_TIMEOUT}s")
+            log(f"⏳ {state}... 已等待 {elapsed}s / 上限 {READY_TIMEOUT}s")
             last_progress = elapsed
 
         time.sleep(POLL_INTERVAL)
 
     if budget_exceeded():
-        print(f"⛔ 总时间预算耗尽（{TOTAL_BUDGET}s），主动失败以便上层重试")
+        log(f"⛔ 总时间预算耗尽（{TOTAL_BUDGET}s），主动失败以便上层重试")
     else:
-        print(f"⚠️ 等待“开始”按钮超时（{READY_TIMEOUT}s），更新可能未完成")
+        log(f"⚠️ 等待“开始”按钮超时（{READY_TIMEOUT}s），更新可能未完成")
     return False
 
 
 # ---------- 等待游戏进程 ----------
 def wait_for_game_process(timeout=GAME_WAIT_TIMEOUT):
     timeout = min(timeout, max(1, budget_left()))
-    print(f"⏳ 等待游戏进程加载（超时 {timeout} 秒）...")
-    print(f"💡 检测进程: {GAME_PROCESS_NAME}")
+    log(f"⏳ 等待游戏进程加载（超时 {timeout} 秒）...")
+    log(f"💡 检测进程: {GAME_PROCESS_NAME}")
     start = time.time()
     last_progress = 0
     while time.time() - start < timeout:
         if process_running(GAME_PROCESS_NAME):
-            print(f"✅ 游戏进程已启动: {GAME_PROCESS_NAME}")
-            print("⏳ 等待窗口完全加载...")
+            log(f"✅ 游戏进程已启动: {GAME_PROCESS_NAME}")
+            log("⏳ 等待窗口完全加载...")
             time.sleep(5)
             return True
         elapsed = int(time.time() - start)
         if elapsed - last_progress >= 10:
-            print(f"⏳ 已等待 {elapsed} 秒...")
+            log(f"⏳ 已等待 {elapsed} 秒...")
             last_progress = elapsed
         time.sleep(2)
-    print(f"⚠️ 等待游戏进程超时（{timeout} 秒）")
+    log(f"⚠️ 等待游戏进程超时（{timeout} 秒）")
     return False
 
 
 # ---------- 主流程 ----------
 def main():
-    print("=" * 50)
-    print("🎯 启动器预处理 - 启动游戏并等待加载")
-    print("=" * 50)
+    log("=" * 50)
+    log("🎯 启动器预处理 - 启动游戏并等待加载")
+    log("=" * 50)
+
+    # 仅 Win32 控制器执行（安卓端等其它控制器直接跳过，不视为失败）
+    ok_ctrl, msg_ctrl = is_win32_controller()
+    if not ok_ctrl:
+        log(f"ℹ️ {msg_ctrl}，跳过")
+        return 0
+    log(f"ℹ️ {msg_ctrl}")
 
     if budget_exceeded():
-        print("⛔ 进入 main 时总预算已耗尽（异常）")
+        log("⛔ 进入 main 时总预算已耗尽（异常）")
         return 2
 
     # 0. 清理过期日志（只保留最近 LOG_RETENTION_DAYS 天）
     cleanup_old_logs()
 
     # 0.5 显示环境记录 + 快捷方式校验（换设备最常见的两个失败点前置）
-    print(f"🖥️ 显示环境: {_display_info()}")
+    log(f"🖥️ 显示环境: {_display_info()}")
     ok, msg = check_launcher_shortcut()
     if not ok:
-        print(f"❌ {msg}")
+        log(f"❌ {msg}")
         dump_failure("启动器快捷方式无效:\n" + msg)
         return 3
 
     # 1. 关闭已有游戏进程
-    print("🔍 检查并关闭游戏进程...")
+    log("🔍 检查并关闭游戏进程...")
     close_game_process()
 
     # 1.5 关闭已在运行的启动器进程，等它完全退出
-    print("🔍 检查并关闭启动器进程...")
+    log("🔍 检查并关闭启动器进程...")
     close_launcher_process()
-    print("⏳ 等待 3 秒...")
+    log("⏳ 等待 3 秒...")
     time.sleep(3)
 
     # 2. 启动沐瞳启动器
-    print("🚀 启动沐瞳启动器...")
-    print(f"📂 路径: {LAUNCHER_LNK}")
+    log("🚀 启动沐瞳启动器...")
+    log(f"📂 路径: {LAUNCHER_LNK}")
     try:
         os.startfile(LAUNCHER_LNK)
     except Exception as e:
-        print(f"❌ 启动启动器失败: {e}")
+        log(f"❌ 启动启动器失败: {e}")
         dump_failure(f"os.startfile 启动启动器失败: {e}")
         return 1
 
     # 3. 等待启动器窗口；没按时出现就关闭重拉一次，再不行才终止
     if not wait_for_launcher_window(LAUNCHER_WAIT_TIMEOUT):
-        print("⚠️ 启动器窗口未按时出现，尝试关闭重拉...")
+        log("⚠️ 启动器窗口未按时出现，尝试关闭重拉...")
         if not relaunch_launcher():
-            print("❌ 重新拉起后启动器仍未出现，终止")
+            log("❌ 重新拉起后启动器仍未出现，终止")
             dump_failure("启动器两次未能正常启动")
             return 1
     time.sleep(2)
 
     # 4. 等待界面就绪 / 处理更新 / 点击开始
-    print("🔍 等待界面就绪 / 处理更新...")
+    log("🔍 等待界面就绪 / 处理更新...")
     if not wait_ready_and_launch():
         dump_failure("等待“开始”按钮失败（可能更新未完成或界面异常）")
         return 1
-    print("🎮 游戏启动指令已发出！")
+    log("🎮 游戏启动指令已发出！")
 
     # 5. 等待游戏进程加载（失败则补点一次“开始”再等）
     if not wait_for_game_process(GAME_WAIT_TIMEOUT):
-        print("🔁 未检测到游戏进程，尝试再点一次“开始”...")
+        log("🔁 未检测到游戏进程，尝试再点一次“开始”...")
         ensure_launcher_present()
         try:
             m = ButtonMatcher(BUTTON_IMAGE)
@@ -928,16 +1031,16 @@ def main():
             ok, pos, _ = m.match(pyautogui.screenshot())
             if ok:
                 _click_launcher_button(pos[0], pos[1])
-                print(f"🖱️ 已补点击“开始”: {pos}")
+                log(f"🖱️ 已补点击“开始”: {pos}")
         except Exception as e:
-            print(f"⚠️ 补点击失败: {e}")
+            log(f"⚠️ 补点击失败: {e}")
         finally:
             release_launcher_topmost()        # 补点结束同样取消置顶，别盖住游戏窗口
         if not wait_for_game_process(GAME_WAIT_TIMEOUT):
             dump_failure("等待游戏进程超时（点击开始后未检测到游戏进程）")
             return 1
 
-    print("✅ 游戏已完全加载，预处理完成")
+    log("✅ 游戏已完全加载，预处理完成")
     return 0
 
 
@@ -963,6 +1066,8 @@ def _log_exit(*_a):
 
 if __name__ == "__main__":
     atexit.register(_log_exit)
+    atexit.register(release_launch_pid)
+    reset_stale_launch()
     try:
         code = main()
     except Exception:
